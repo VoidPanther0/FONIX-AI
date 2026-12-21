@@ -1,0 +1,54 @@
+---
+const year = new Date().getFullYear();
+---
+
+<footer class="footer">
+  <div class="container-main footer-grid">
+    <div class="footer-brand-col">
+      <a href="/" class="footer-brand"><img src="/logo.png" alt="" width="28" height="28" /><span>Fonix AI</span></a>
+      <p>An AI character that lives inside your Windows PC. It listens, talks back, remembers you, and turns your desktop into the kind of interface you've only seen in movies.</p>
+      <p class="footer-small">Punjab, Multan Road, Vehari, Pakistan<br/><a href="mailto:sachinsap20@gmail.com">sachinsap20@gmail.com</a></p>
+    </div>
+    <div class="footer-links">
+      <div><h4>Product</h4><a href="/">Overview</a><a href="/ai-character-for-pc">AI Character for PC</a><a href="/pricing">Pricing</a><a href="/download">Download</a><a href="/app">Phone Remote</a><a href="/releases">Releases</a><a href="/changelog">Changelog</a></div>
+      <div><h4>Features</h4><a href="/features/voice-control">Voice Control</a><a href="/features/desktop-automation">Everyday Help</a><a href="/features/offline-private">Privacy & Control</a></div>
+      <div><h4>Resources</h4><a href="/use-cases">Use Cases</a><a href="/compare">Compare</a><a href="/compare/copilot-alternative">Copilot Alternative</a><a href="/ai-assistant-urdu-hindi">Urdu / Hindi</a></div>
+      <div><h4>Company</h4><a href="/about">About</a><a href="/blog">Blog</a><a href="/guide">Guide</a><a href="/contact">Contact</a></div>
+      <div><h4>Legal</h4><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund">Refund</a><a href="/delivery">Delivery</a></div>
+    </div>
+    <div class="footer-social">
+      <a href="https://whatsapp.com/channel/0029VbEGtVbHltYIFsvoL01k" target="_blank" rel="noopener">WhatsApp</a>
+      <a href="https://www.instagram.com/inventorusman" target="_blank" rel="noopener">Instagram</a>
+      <a href="https://youtube.com/@inventorusman" target="_blank" rel="noopener">YouTube</a>
+      <a href="https://www.tiktok.com/@inventorusman" target="_blank" rel="noopener">TikTok</a>
+    </div>
+  </div>
+  <div class="container-main footer-bottom">
+    <span>© {year} Fonix AI. All rights reserved.</span>
+    <span>Crafted for Windows 10 &amp; 11</span>
+    <span class="status"><i></i>All systems operational</span>
+  </div>
+</footer>
+
+<style>
+  .footer { padding: 4rem 0 2rem; border-top: 1px solid rgba(255,255,255,0.06); }
+  .footer-grid { display: grid; grid-template-columns: 1.2fr 2fr; gap: 4rem; }
+  .footer-brand { display: inline-flex; align-items: center; gap: 0.5rem; font-weight: 700; font-size: 1rem; margin-bottom: 1rem; color: #fff; }
+  .footer-brand img { width: 28px; height: 28px; }
+  .footer-brand-col p { color: #9ca3af; font-size: 0.9rem; line-height: 1.7; margin: 0 0 1rem; max-width: 34rem; }
+  .footer-small { font-size: 0.82rem !important; color: #6b7280 !important; }
+  .footer-small a { color: #9ca3af; text-decoration: underline; text-underline-offset: 2px; }
+  .footer-links { display: grid; grid-template-columns: repeat(5, 1fr); gap: 1.5rem; }
+  .footer-grid { grid-template-columns: 1fr 2.2fr; }
+  .footer-social { grid-column: 1 / -1; display: flex; gap: 1.25rem; flex-wrap: wrap; }
+  .footer-social a { font-size: 0.85rem; color: #9ca3af; border: 1px solid rgba(255,255,255,0.1); padding: 0.4rem 0.9rem; border-radius: 999px; }
+  .footer-social a:hover { color: #fff; border-color: rgba(34,211,238,0.4); }
+  .status { display: inline-flex; align-items: center; gap: 0.4rem; }
+  .status i { width: 7px; height: 7px; border-radius: 50%; background: #34d399; box-shadow: 0 0 8px #34d399; }
+  .footer-links h4 { font-size: 0.82rem; font-weight: 600; color: #fff; margin: 0 0 0.85rem; }
+  .footer-links a { display: block; font-size: 0.85rem; color: #9ca3af; padding: 0.25rem 0; }
+  .footer-links a:hover { color: #fff; }
+  .footer-bottom { display: flex; justify-content: space-between; gap: 1rem; padding-top: 2rem; margin-top: 2rem; border-top: 1px solid rgba(255,255,255,0.06); font-size: 0.8rem; color: #6b7280; }
+  @media (max-width: 1024px) { .footer-grid { grid-template-columns: 1fr; gap: 2.5rem; } }
+  @media (max-width: 760px) { .footer-links { grid-template-columns: 1fr 1fr; } .footer-bottom { flex-direction: column; text-align: center; } }
+</style>

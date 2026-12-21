@@ -1,0 +1,52 @@
+---
+import Layout from '../layouts/Layout.astro';
+---
+
+<Layout title="Contact — Fonix AI" description="Contact Fonix AI for support, questions, or partnership inquiries.">
+  <main class="page">
+    <section class="page-hero">
+      <div class="container-main page-hero-inner">
+        <span class="section-label">Contact</span>
+        <h1 class="section-title">Get in touch</h1>
+        <p class="section-copy hero-copy">Have a question, need support, or want to talk about Fonix AI? We're here.</p>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container-main contact-grid">
+        <div class="contact-card glass-card">
+          <h2>Email support</h2>
+          <p>For support, billing questions, or general inquiries.</p>
+          <a href="mailto:sachinsap20@gmail.com" class="contact-link">sachinsap20@gmail.com</a>
+        </div>
+        <div class="contact-card glass-card">
+          <h2>WhatsApp</h2>
+          <p>Every plan includes support and community access.</p>
+          <a href="https://whatsapp.com/channel/0029VbEGtVbHltYIFsvoL01k" class="contact-link">Join WhatsApp channel</a>
+        </div>
+        <div class="contact-card glass-card">
+          <h2>Location</h2>
+          <p>Fonix AI is built in Pakistan and serves users worldwide.</p>
+          <span class="contact-link static">Punjab, Multan Road, Vehari, Pakistan</span>
+        </div>
+      </div>
+    </section>
+  </main>
+</Layout>
+
+<style>
+  .page { padding-top: 7rem; }
+  .page-hero { padding: 4rem 0 2rem; }
+  .page-hero-inner { text-align: center; }
+  .hero-copy { max-width: 42rem; margin: 1.25rem auto 0; }
+  .section { padding: 4.5rem 0; }
+  .contact-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
+  .contact-card { padding: 1.75rem; border-radius: 1.25rem; }
+  .contact-card h2 { font-size: 1.2rem; margin: 0 0 0.65rem; font-weight: 600; }
+  .contact-card p { color: #9ca3af; font-size: 0.94rem; line-height: 1.7; margin: 0 0 1.25rem; }
+  .contact-link { color: #22d3ee; font-weight: 500; font-size: 0.94rem; text-decoration: none; }
+  .contact-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .contact-link.static { color: #d1d5db; }
+  .contact-link.static:hover { text-decoration: none; }
+  @media (max-width: 900px) { .contact-grid { grid-template-columns: 1fr; } }
+</style>

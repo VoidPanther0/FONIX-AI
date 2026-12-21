@@ -1,0 +1,67 @@
+---
+import Layout from '../layouts/Layout.astro';
+import PlanCards from '../components/PlanCards.astro';
+
+const faqs = [
+  { q: 'How do I get Fonix?', a: 'Choose a plan and request your license key. There is no online checkout yet: we send you the key after payment. Install Fonix, sign in with Google, and activate the key on your account page.' },
+  { q: 'What does one key cover?', a: 'One key = one Google account = one device. Your key is bound to the Device ID of your PC (Fonix → Settings → Subscription → Copy device ID). If you change PCs, contact support and the key can be reset.' },
+  { q: 'How long does a key last?', a: 'Monthly keys run for exactly 30 days and Yearly keys for exactly 365 days, counted from activation. Lifetime never expires.' },
+  { q: 'Do I need my own AI API key?', a: 'Yes. Fonix runs on your own API keys, added in the app. Your AI provider bills you directly for what you use.' },
+  { q: 'What payment methods do you accept?', a: 'Payment is arranged by email or WhatsApp after you send your request, for example bank transfer or JazzCash. We confirm it and send you the key.' },
+];
+---
+
+<Layout title="Pricing — Fonix AI" description="Fonix AI has three plans: Monthly, Yearly and Lifetime. Buy a key, activate it on your account page. One key, one Google account, one device. Bring your own API keys.">
+  <main class="page">
+    <section class="page-hero">
+      <div class="container-main page-hero-inner">
+        <span class="section-label">Fonix AI · Pricing</span>
+        <h1 class="section-title">Pick your plan.</h1>
+        <p class="section-copy hero-copy">Three plans, one simple rule: buy a key, activate it on your account page. Bring your own API keys.</p>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container-main">
+        <PlanCards headingLevel="h2" />
+      </div>
+      <p class="container-main pricing-note">Prefer to talk first? <a href="/contact">Contact us</a>. <a href="/terms">Full terms</a>.</p>
+    </section>
+
+    <section class="section">
+      <div class="container-main faq-wrap">
+        <div class="faq-head">
+          <span class="section-label">FAQ</span>
+          <h2 class="section-title-md">Pricing questions</h2>
+        </div>
+        <div class="faq-list">
+          {faqs.map((f) => (
+            <details class="faq-item">
+              <summary class="faq-q"><span>{f.q}</span><svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></summary>
+              <div class="faq-a">{f.a}</div>
+            </details>
+          ))}
+        </div>
+      </div>
+    </section>
+  </main>
+</Layout>
+
+<style>
+  .page { padding-top: 7rem; }
+  .page-hero { padding: 4rem 0 2rem; }
+  .page-hero-inner { text-align: center; }
+  .hero-copy { max-width: 42rem; margin: 1.25rem auto 0; }
+  .section { padding: 4.5rem 0; }
+  .pricing-note { text-align: center; color: #6b7280; font-size: 0.85rem; margin-top: 2rem; }
+  .pricing-note a { color: #9ca3af; text-decoration: underline; text-underline-offset: 2px; }
+  .faq-wrap { max-width: 860px; margin: 0 auto; }
+  .faq-head { text-align: center; margin-bottom: 2.5rem; }
+  .faq-list { display: flex; flex-direction: column; gap: 0.75rem; }
+  .faq-item { border: 1px solid rgba(255,255,255,0.08); border-radius: 1rem; background: rgba(255,255,255,0.02); overflow: hidden; }
+  .faq-q { list-style: none; cursor: pointer; padding: 1.25rem 1.5rem; font-size: 0.98rem; font-weight: 500; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+  .faq-q::-webkit-details-marker { display: none; }
+  .faq-chevron { flex-shrink: 0; color: #9ca3af; transition: transform .25s; }
+  .faq-item[open] .faq-chevron { transform: rotate(180deg); }
+  .faq-a { padding: 0 1.5rem 1.25rem; color: #9ca3af; line-height: 1.75; font-size: 0.94rem; }
+</style>

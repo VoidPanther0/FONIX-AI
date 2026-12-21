@@ -1,0 +1,69 @@
+﻿{
+  "name": "fonix-ai-webside",
+  "account_id": "d633038636bdf1ad36ad87565a2c811c",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-04-06",
+  "observability": { "enabled": true },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "html_handling": "drop-trailing-slash",
+    // Only these paths run the Worker first; every other path is served straight
+    // from the static assets (no Worker invocation).
+    "run_worker_first": ["/api/*", "/admin", "/admin/*", "/account", "/dl/*", "/staged/*"]
+  },
+  // R2 bucket for full installer EXEs (500MB+). Create it once with:
+  //   npx wrangler r2 bucket create fonix-releases
+  // Upload a build with:
+  //   npx wrangler r2 object put fonix-releases/Fonix-Setup-1.0.4.exe --file release/Fonix-Setup-1.0.4.exe --remote
+  // Then serve it at https://<site>/dl/exe/Fonix-Setup-1.0.4.exe (see worker/routes/update.ts).
+  // R2 binding temporarily disabled: R2 is not enabled on the account yet.
+  // Re-enable after enabling R2 and running `npx wrangler r2 bucket create fonix-releases`:
+  // "r2_buckets": [
+  //   { "binding": "RELEASES", "bucket_name": "fonix-releases" }
+  // ],
+  // Public, non-secret configuration. Secrets are set once at deploy time with
+  //   npx wrangler secret put <NAME>
+  // Secrets: DATABASE_URL (pooled Neon Postgres connection string),
+  // APP_TICKET_KEY (base64, 32 random bytes; encrypts app sign-in tickets),
+  // UPDATE_SIGNING_KEY (base64 PKCS#8 Ed25519 private key for update metadata).
+  "vars": {
+    "ADMIN_EMAILS": "sachinsap20@gmail.com, fzguest060@gmail.com",
+    "NEON_AUTH_BASE_URL": "https://ep-polished-water-bdaxm9qg.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth",
+    "UPDATE_KEY_ID": "k1"
+  },
+  // Optional secret (set with `npx wrangler secret put UPDATE_SIGNING_KEY`):
+  //   UPDATE_SIGNING_KEY  base64 PKCS#8 Ed25519 private key used to sign update metadata.
+
+  // ---------------------------------------------------------------------------
+  // Staging environment. Deployed as its own Worker at
+  //   https://fonix-ai-webside-staging.sachin-sapkota-dev.workers.dev
+  // It is fully separate from production: its own Worker script, its own Neon
+  // project (autumn-math-58352683), its own Neon Auth and its own secrets.
+  //   npx wrangler deploy --env staging
+  //   npx wrangler secret put DATABASE_URL --env staging   (restricted role only)
+  //   npx wrangler secret put APP_TICKET_KEY --env staging
+  //   npx wrangler secret put UPDATE_SIGNING_KEY --env staging
+  // Never point staging at the production DATABASE_URL or reuse production
+  // secrets / signing keys.
+  // ---------------------------------------------------------------------------
+  "env": {
+    "staging": {
+      "name": "fonix-ai-webside-staging",
+      "account_id": "d633038636bdf1ad36ad87565a2c811c",
+      "workers_dev": true,
+      "preview_urls": false,
+      "vars": {
+        "ADMIN_EMAILS": "sachinsap20@gmail.com",
+        "NEON_AUTH_BASE_URL": "https://ep-hidden-lab-ben5pqdl.neonauth.c-9.us-east-2.aws.neon.tech/neondb/auth",
+        "UPDATE_KEY_ID": "s1"
+      },
+      "assets": {
+        "directory": "./dist",
+        "binding": "ASSETS",
+        "html_handling": "drop-trailing-slash",
+        "run_worker_first": ["/api/*", "/admin", "/admin/*", "/account", "/dl/*", "/staged/*"]
+      }
+    }
+  }
+}

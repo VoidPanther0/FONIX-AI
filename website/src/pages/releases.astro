@@ -1,0 +1,49 @@
+---
+import Layout from '../layouts/Layout.astro';
+import '../styles/app.css';
+---
+
+<Layout title="Releases — Download Fonix AI for Windows" description="Every Fonix AI build for Windows, with dates and checksums.">
+  <main class="app-page">
+    <div class="container-main" style="max-width:960px;">
+      <div style="text-align:center;margin-bottom:2rem;">
+        <span class="section-label">Releases</span>
+        <h1 class="section-title">Version Repository. Every build we ship.</h1>
+        <p class="section-copy" style="max-width:42rem;margin:1.25rem auto 0;">x64 · Windows 10 / 11. Each build lists its SHA-256 checksum so you can verify your download.</p>
+      </div>
+      <div id="rel-body"><div class="empty">Loading releases…</div></div>
+      <p class="small muted" style="margin-top:1.5rem;text-align:center;">Need an older build? Email sachinsap20@gmail.com with your purchase details. For the newest installer use the <a class="link" href="/download">Download page</a>.</p>
+    </div>
+  </main>
+</Layout>
+
+<script>
+  const body = document.getElementById('rel-body')!;
+  const cell = (t: string, cls = '') => { const td = document.createElement('td'); td.textContent = t; if (cls) td.className = cls; return td; };
+  fetch('/api/releases')
+    .then((r) => r.json())
+    .then((d) => {
+      const list = ((d && d.releases) || []).filter((r: any) => r.platform === 'win32');
+      if (!list.length) { body.innerHTML = '<div class="empty">No releases have been published yet.</div>'; return; }
+      const table = document.createElement('table');
+      table.className = 'tbl';
+      table.innerHTML = '<thead><tr><th>Version</th><th>Date</th><th>Size</th><th>SHA-256</th><th></th></tr></thead>';
+      const tb = document.createElement('tbody');
+      list.forEach((r: any, i: number) => {
+        const tr = document.createElement('tr');
+        tr.append(cell('v' + r.version + (i === 0 ? ' (Latest)' : '') + (r.channel === 'beta' ? ' · beta' : '')));
+        tr.append(cell(r.published_at ? new Date(r.published_at).toLocaleDateString() : '—'));
+        tr.append(cell(r.size_bytes ? Math.round(r.size_bytes / 1048576) + ' MB' : '—'));
+        tr.append(cell(r.sha256 ? r.sha256.slice(0, 16) + '…' : '—', 'mono'));
+        const td = document.createElement('td');
+        const a = document.createElement('a');
+        a.className = 'link'; a.textContent = 'Download'; a.href = r.download_url; a.rel = 'noopener';
+        td.append(a); tr.append(td); tb.append(tr);
+      });
+      table.append(tb);
+      const wrap = document.createElement('div');
+      wrap.className = 'tbl-wrap'; wrap.append(table);
+      body.replaceChildren(wrap);
+    })
+    .catch(() => { body.innerHTML = '<div class="empty">Could not load releases. Please try again later.</div>'; });
+</script>

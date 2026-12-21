@@ -1,0 +1,14 @@
+---
+import InfoPage from '../components/InfoPage.astro';
+const blocks = [
+  { heading: '1. Digital products only', paragraphs: ['Fonix is delivered digitally. Nothing is shipped: you download the installer from the website and receive a license key by email.'] },
+  { heading: '2. Delivery method', paragraphs: ['Request a key from your account page, choosing Monthly, Yearly or Lifetime and sending your Device ID. Payments are verified by Fonix, then we send you a license key bound to your Device ID. You activate it on your account page (Activate a license key). The installer is free to download at any time.'] },
+  { heading: '3. Delivery timeframe', paragraphs: ['Usually within 30 minutes of verifying your payment, and at most 24 hours.'] },
+  { heading: '4. What is delivered', paragraphs: ['Monthly: a key that runs for exactly 30 days from activation. Yearly: exactly 365 days from activation. Lifetime: no expiry. One key = one Google account = one device. Fonix runs on your own API keys. Nothing renews automatically.'] },
+  { heading: '5. Delivery confirmation', paragraphs: ['Check your email, including spam, for the confirmation and access details. If nothing arrives within 24 hours, contact support.'] },
+  { heading: '6. Failed or delayed delivery', paragraphs: ['Contact us and the team will resend the link or help with setup.'] },
+  { heading: '7. Contact for delivery issues', paragraphs: ['Email sachinsap20@gmail.com, or reach us on WhatsApp at +92 329 9482074.'] },
+];
+---
+
+<InfoPage title="Service & Delivery Policy | Fonix AI" description="How Fonix AI is delivered: digital only, a license key by email within 24 hours of verified payment." h1="Service & Delivery Policy" meta="Last updated 27 October 2026" blocks={blocks} legal={true} cta={false} />

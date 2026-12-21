@@ -1,0 +1,119 @@
+---
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="theme-color" content="#05060a" />
+    <title>Continue to Fonix</title>
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+  </head>
+  <body>
+    <main id="screen" data-state="opening" aria-live="polite">
+      <div class="tile"><img src="/logo.png" alt="Fonix" width="72" height="72" /></div>
+      <span class="chip">GEN 3</span>
+      <h1 id="title">Continue to Fonix</h1>
+      <p class="lead" id="lead">Opening the app…</p>
+      <div class="slot">
+        <button type="button" class="go" id="open">
+          <span id="open-label">Continue to Fonix</span>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
+          <span class="spin" aria-hidden="true"></span>
+        </button>
+      </div>
+      <p class="small" id="small">You can close this tab afterwards.</p>
+    </main>
+  </body>
+</html>
+
+<style is:global>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: #05060a; color: #f5f5f7; }
+  body { font-family: Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+  main { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 2rem 1.25rem; background: radial-gradient(60rem 40rem at 50% 38%, rgba(34,211,238,.07), transparent 60%); }
+  .tile { width: 96px; height: 96px; border-radius: 26px; display: grid; place-items: center; background: linear-gradient(160deg, #11131b, #0a0b11); border: 1px solid rgba(255,255,255,.1); box-shadow: 0 0 60px -8px rgba(34,211,238,.35), 0 18px 40px -18px #000; }
+  .tile img { width: 72px; height: 72px; object-fit: contain; }
+  .chip { margin-top: 1.4rem; padding: .28rem .8rem; border-radius: 999px; border: 1px solid rgba(34,211,238,.35); background: rgba(34,211,238,.08); color: #67e8f9; font-size: .72rem; font-weight: 600; letter-spacing: .14em; }
+  h1 { margin: 1.1rem 0 .7rem; font-size: clamp(2.2rem, 7vw, 3.6rem); font-weight: 300; line-height: 1.05; letter-spacing: -0.03em; color: #fff; }
+  .lead { margin: 0; max-width: 26rem; min-height: 3.2rem; font-size: 1.05rem; line-height: 1.55; color: #8b93a1; }
+  .slot { height: 3.6rem; margin-top: 1.6rem; display: flex; align-items: center; justify-content: center; }
+  .go { position: relative; display: inline-flex; align-items: center; gap: .6rem; height: 3.4rem; padding: 0 2rem; border: 0; border-radius: 999px; background: #f5f5f7; color: #050508; font: inherit; font-size: 1.02rem; font-weight: 600; cursor: pointer; transition: box-shadow .2s, background .2s; }
+  .go:hover { background: #fff; box-shadow: 0 10px 34px -12px rgba(255,255,255,.5); }
+  .go:focus-visible { outline: 2px solid #22d3ee; outline-offset: 4px; }
+  .spin { display: none; width: 16px; height: 16px; border-radius: 50%; border: 2px solid rgba(5,5,8,.2); border-top-color: #050508; animation: sp .8s linear infinite; }
+  [data-state="opening"] .go svg { display: none; }
+  [data-state="opening"] .spin { display: block; }
+  [data-state="opening"] .go { opacity: .85; }
+  [data-state="open"] .slot, [data-state="guide"] .slot { visibility: hidden; }
+  .small { margin: 1.1rem 0 0; font-size: .82rem; color: #6b7280; }
+  [data-state="open"] .small { visibility: hidden; }
+  @keyframes sp { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 3s; } }
+</style>
+
+<script>
+  const $ = (id: string) => document.getElementById(id) as HTMLElement;
+  const screen = $('screen');
+  const h = new URLSearchParams(location.hash.replace(/^#/, ''));
+  const ticket = h.get('ticket') || '';
+  const state = h.get('state') || '';
+  const errCode = h.get('error');
+  // Keep the one-time ticket out of history, the address bar and screenshots.
+  history.replaceState(null, '', location.pathname);
+
+  // Only fixed, friendly texts are ever shown: never text taken from the address.
+  const ERRORS: Record<string, [string, string]> = {
+    expired: ['Sign-in link expired', 'That took a bit long. Go back to the Fonix app and press “Sign in with Google” again.'],
+    state: ['Sign-in did not match', 'It was started from another window. Go back to the Fonix app and try again.'],
+    cancelled: ['Sign-in cancelled', 'No problem. Press “Sign in with Google” in the Fonix app when you are ready.'],
+    not_configured: ['Sign-in is not ready yet', 'Our server is still being set up. Please try again in a little while.'],
+    rate_limited: ['Too many tries', 'Please wait a minute, then start again from the Fonix app.'],
+    invalid_link: ['This link is not valid', 'Go back to the Fonix app and press “Sign in with Google” to get a new one.'],
+    failed: ['Google sign-in did not finish', 'Go back to the Fonix app and press “Sign in with Google” again.'],
+  };
+  const set = (st: string, title: string, lead: string) => {
+    screen.dataset.state = st;
+    $('title').textContent = title;
+    $('lead').textContent = lead;
+  };
+
+  let name = '';
+  const signedIn = () => (name ? `You’re signed in as ${name}. Open the app to finish.` : 'You’re signed in. Open the app to finish.');
+  fetch('/api/auth/session', { credentials: 'same-origin', cache: 'no-store' })
+    .then((r) => r.json())
+    .then((d) => {
+      const u = d && d.signedIn ? d.user : null;
+      name = u ? u.name || (u.email || '').split('@')[0] : '';
+      if (name && screen.dataset.state === 'ready') $('lead').textContent = signedIn();
+    })
+    .catch(() => {});
+
+  const valid = /^[A-Za-z0-9_-]{30,8192}$/.test(ticket) && /^[A-Za-z0-9_-]{16,128}$/.test(state);
+  if (errCode || !valid) {
+    const [t, l] = ERRORS[errCode || 'invalid_link'] || ERRORS.failed;
+    set('guide', t, l);
+    $('small').textContent = 'Fonix not running? Start it first.';
+  } else {
+    const link = `fonix://auth?ticket=${ticket}&state=${encodeURIComponent(state)}`;
+    let opened = false;
+    const tryOpen = () => {
+      set('opening', 'Continue to Fonix', 'Opening the app…');
+      location.href = link;
+      setTimeout(() => { if (!opened) set('ready', 'Continue to Fonix', signedIn()); }, 2500);
+    };
+    $('open').addEventListener('click', tryOpen);
+    // The tab losing focus is the only sign that the app answered.
+    const markOpen = () => {
+      if (opened) return;
+      opened = true;
+      set('open', 'Fonix is open', 'You can close this tab.');
+    };
+    document.addEventListener('visibilitychange', () => { if (document.hidden) markOpen(); });
+    window.addEventListener('blur', () => { setTimeout(() => { if (!document.hasFocus()) markOpen(); }, 700); });
+    tryOpen();
+  }
+</script>

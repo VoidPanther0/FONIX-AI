@@ -1,0 +1,30 @@
+---
+import InfoPage from '../../components/InfoPage.astro';
+const blocks = [
+  { heading: 'Side by side', sub: 'Fonix AI vs Copilot, feature by feature.', table: { head: ['Capability', 'Fonix AI', 'Copilot'], rows: [
+    ['Core identity', 'AI character & sci-fi experience', 'Work assistant'],
+    ['Lives on your desktop', 'Cinematic', 'Sidebar'],
+    ['Everyday things by voice', 'Yes', 'Limited'],
+    ['Removable like normal software', 'Yes', 'Deeply integrated'],
+    ['Writing, research and work', 'Not its focus', 'Yes'],
+    ['Price', 'Monthly, Yearly or Lifetime', 'Free, more on Microsoft 365 plans'],
+  ] } },
+  { heading: 'Choose Fonix AI if…', list: ['You want a presence, not an add-in.', 'You want a character with a chosen voice and personality that remembers you.', 'You want a sci-fi desktop.', 'You like asking for everyday things aloud.'] },
+  { heading: 'Stick with Copilot if…', list: ['You live in Word, Excel and Outlook.', 'You want a free built-in option.', 'You need a work tool (ChatGPT or Claude are also good).'] },
+  { heading: 'The full field', cards: [
+    { title: 'Fonix AI', text: 'Best for an AI that feels alive. Monthly, Yearly or one-time Lifetime, on your own API keys.' },
+    { title: 'ChatGPT Desktop', text: 'Best for writing and reasoning. About $20 a month, a hosted chat app.' },
+    { title: 'Jan / LM Studio', text: 'Best for privacy. Free, open source and offline.' },
+    { title: 'Open Interpreter', text: 'Best for developers. Terminal-only.' },
+  ] },
+  { heading: 'Verdict', paragraphs: ['If you want work quality, pick a work tool. If you want privacy, pick Jan or LM Studio. If you are tired of a lifeless sidebar, pick Fonix. Copilot can stay for Office.', 'Product names belong to their owners. Fonix is not affiliated with them.'] },
+];
+const faqs = [
+  { q: 'What is the best Copilot alternative?', a: 'It depends on why you are leaving: writing and research suit ChatGPT or Claude, offline models suit Jan or LM Studio, and a presence on your PC suits Fonix.' },
+  { q: 'Can I turn off Copilot on Windows 11?', a: 'You can hide it through settings or group policy, but Microsoft keeps integrating it. Fonix is removable software.' },
+  { q: 'Is Fonix good for work?', a: 'Not really. ChatGPT or Claude are better for that.' },
+  { q: 'Is it good for gamers?', a: 'Yes. Keep it on a second monitor and launch games and music by voice.' },
+];
+---
+
+<InfoPage title="Best Copilot Alternative for Windows (2026) — Honest Guide" description="An honest guide to the best Copilot alternatives for Windows, and where Fonix AI fits." h1="The Copilot alternative that feels like someone." intro="Your best pick depends on why you are leaving Copilot." blocks={blocks} faqs={faqs} />

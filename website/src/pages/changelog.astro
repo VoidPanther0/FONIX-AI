@@ -1,0 +1,31 @@
+---
+import InfoPage from '../components/InfoPage.astro';
+const versions = [
+  ['v3.1.26 (Latest) · Dec 2026', 'License keys', 'Activate a license key in Settings → Subscription: one key, one Google account, one device. Monthly, Yearly and Lifetime plans; History tab; one-click New chat; warnings before a key expires.'],
+  ['v3.1.25 · Nov 2026', 'Visual memories', 'Photo memories; teach your face (recognised on your PC); phone-camera photos in Fonix Remote calls; start with Windows; mic and speaker picker; new first-meeting setup.'],
+  ['v3.1.24 · Nov 2026', 'Signed by our company', 'Installer signed by FONIXAI (SMC-PRIVATE) LIMITED; Fonix Voice works with Smart App Control.'],
+  ['v3.1.22 · Nov 2026', 'Push-to-talk', 'Hold a key to talk from any app; daily "Your world" panel; three female hairstyles; Floating bar; guided tour.'],
+  ['v3.1.21 · Nov 2026', 'Lighter and faster', 'Download shrinks from 896MB to 368MB; Floating notch; globe and weather panels; Urdu video guide in Settings.'],
+  ['v3.1.20 · Oct 2026', 'Fonix Player', 'To-do and Notes synced with your phone; one memory across both voices; one-switch AI Engine.'],
+  ['v3.1.19 · Oct 2026', 'Floating mode', '"Live on desktop" floating mode; living wallpaper; two-minute Explore tour.'],
+  ['v3.1.18 · Oct 2026', 'Attach files', 'Attach pictures, PDFs and Word files to Fonix Voice; web search fixed.'],
+  ['v3.1.17 · Oct 2026', 'Fonix Remote', 'Fonix Voice is the default; call your PC from your phone; switch character from your phone.'],
+  ['v3.1.16 · Oct 2026', 'Your own name', 'Custom character name and name-based wake.'],
+  ['v3.1.15 · Oct 2026', 'Fonix Voice Beta', 'Preview of the new voice that does work and asks before risky actions.'],
+  ['v3.1.13 · Oct 2026', 'Stop and support', 'Stop button in the title bar; Esc stops the computer agent; guided API-key setup.'],
+  ['v3.1.12 · Oct 2026', 'Receipts in app', 'Upload payment receipts in the app, with status steps.'],
+  ['v3.1.11 · Oct 2026', 'First meeting', 'First meeting; Face Lock (early preview); webcam "look at me".'],
+  ['v3.1.10 · Oct 2026', 'Fonix Memory', 'Fonix Memory, Recall, follow-ups and the Awareness switch.'],
+  ['v3.1.9 · Oct 2026', 'Characters', 'Nine character presets plus custom.'],
+  ['v3.1.8 · Sep 2026', 'Plans in app', 'Plan page inside the app.'],
+  ['v3.1.7 · Sep 2026', 'Own keys', 'Three-step AI Engine page for your own API keys.'],
+  ['v3.0.0 · Sep 2026', 'Generation 3', 'The Generation 3 character experience.'],
+  ['v1.0.0 · 2025', 'First release', 'The first public release.'],
+];
+const blocks = [
+  { heading: 'Release notes', paragraphs: ['Updates apply automatically on restart. Every release reached existing users at no extra cost. This is a highlights view; older builds are on the Releases page.'] },
+  { cards: versions.map(([title, sub, text]) => ({ title: `${title} — ${sub}`, text })) },
+];
+---
+
+<InfoPage title="Changelog — Fonix AI Release Notes" description="Every Fonix AI release and what changed." h1="Always moving. Here's the proof." intro="Fonix keeps getting better with every release." blocks={blocks} />

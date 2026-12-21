@@ -1,0 +1,25 @@
+---
+import InfoPage from '../components/InfoPage.astro';
+const blocks = [
+  { heading: 'At a glance', paragraphs: ['This policy forms part of the Terms. Refunds are issued by Fonix.'], list: [
+    'A license key is delivered once your payment is confirmed. Once a key is activated it is a final sale.',
+    'Monthly and Yearly keys do not renew, so there is nothing to cancel.',
+    'No refunds for change of mind or an unsuitable workflow: check the requirements and demo first.',
+    'If you cannot download, install or sign in, we fix it. If we truly cannot give you working access, you get a full refund.',
+    'Duplicate payments and overpayments are always returned.',
+    'Bank, currency and crypto network fees are not refundable by Fonix.',
+  ] },
+  { heading: '1. Digital delivery and final sale', paragraphs: ['A key is delivered digitally after payment is confirmed. Once activated, the key starts its term (30 days, 365 days or Lifetime) and cannot be reversed. There are no refunds for change of mind.'] },
+  { heading: '2. Before you buy', paragraphs: ['Requirements, features and setup are on the website, and you can ask pre-purchase questions by email or WhatsApp. If you plan bulk processing or unattended automation, raise it first.'] },
+  { heading: '3. Your statutory rights', paragraphs: ['Mandatory consumer law prevails. Where a statutory withdrawal right applies, it is lost once digital delivery begins with your consent.'] },
+  { heading: '4. Delivery and activation problems', paragraphs: ['If you paid but cannot download, install or activate, we fix it: send a new key, reset the device binding or help with live setup, including remote help. A full refund is given only if working access truly cannot be provided.'] },
+  { heading: '5. Duplicate and incorrect payments', paragraphs: ['Double payments, overpayments and unmatched transfers are returned by the same method where possible. Bank or network fees on the return are deducted.'] },
+  { heading: '6. Bank, network and third-party charges', paragraphs: ['Fonix runs on your own API keys, so your AI provider bills you directly and Fonix cannot refund that. Bank, FX and crypto network fees are outside Fonix\'s control.'] },
+  { heading: '7. Changing device', paragraphs: ['A key works on one device. If you move to a new PC, contact support and we can reset the device binding. This is not a refund event.'] },
+  { heading: '8. Chargebacks and payment disputes', paragraphs: ['Please contact us first. A dispute opened without contacting us, or after working access was delivered, can lead to suspension or termination of the key.'] },
+  { heading: '9. Expired keys', paragraphs: ['When a Monthly or Yearly key reaches the end of its term it simply expires. There is no pro-rata refund. Request a new key to continue.'] },
+  { heading: '10. How to reach us', paragraphs: ['Email sachinsap20@gmail.com or message us on WhatsApp. Include your account email, payment method, date, amount and transaction reference.'] },
+];
+---
+
+<InfoPage title="Refund Policy — Fonix AI" description="Fonix AI refund policy: final sale once a key is activated, fix-or-refund for access problems, duplicates always returned." h1="Refund Policy" meta="Effective 28 July 2026 · Last updated 27 October 2026" blocks={blocks} legal={true} cta={false} />

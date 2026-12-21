@@ -1,0 +1,27 @@
+---
+import InfoPage from '../../components/InfoPage.astro';
+const blocks = [
+  { heading: 'What it does', cards: [
+    { title: 'Just talk', text: 'Natural speech, including mid-sentence changes of mind.' },
+    { title: 'It answers in character', text: 'Assistant, mentor, best friend or custom, in the same voice every time.' },
+    { title: 'It remembers you', text: 'Your name, past topics and what matters.' },
+    { title: 'Open things by voice', text: '"Open Spotify", "launch Steam", "close Chrome".' },
+    { title: 'Look things up', text: 'Answers aloud or on screen, and can open a site or play a YouTube video.' },
+    { title: 'Quick messages', text: 'Dictate a short WhatsApp message.' },
+  ] },
+  { heading: 'Up and running in minutes', steps: [
+    { title: 'Install Fonix AI', text: 'The Windows 10/11 installer takes about two minutes.' },
+    { title: 'Pick your character', text: 'Allow the mic once. The built-in laptop mic is fine.' },
+    { title: 'Say hello', text: 'That is it.' },
+  ] },
+];
+const faqs = [
+  { q: 'Is it real voice control?', a: 'Yes, for everyday tasks. It is not for long or bulk jobs.' },
+  { q: 'Is it like Cortana or Windows Speech Recognition?', a: 'No. Speech Recognition only types, and Cortana is retired.' },
+  { q: 'Does it run locally?', a: 'Partly. Actions run locally, understanding happens at your AI provider, and internet is required. No recordings are kept.' },
+  { q: 'What mic do I need?', a: 'Any mic. A headset helps in loud rooms.' },
+  { q: 'Which languages?', a: 'English or everyday Hindi-Urdu, including Roman mixes. The character replies in the same mix.' },
+];
+---
+
+<InfoPage title="Voice Control PC AI — Talk to Your PC, and It Talks Back" description="Talk to your PC naturally. Fonix AI answers in character, remembers you and does everyday tasks by voice." h1="Talk to your PC. It talks back." intro="Talk like you would to a person. No menus, no typing, no phrases to memorise." blocks={blocks} faqs={faqs} />

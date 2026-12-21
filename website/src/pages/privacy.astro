@@ -1,0 +1,49 @@
+---
+import InfoPage from '../components/InfoPage.astro';
+const blocks = [
+  { heading: 'At a glance', list: [
+    'Your files stay on your computer unless you ask Fonix to read one.',
+    'Fonix runs on your own API keys, so prompts and voice go from your PC to your AI provider. Fonix does not keep recordings and never sees your prompts.',
+    'On your own keys, content goes straight to your provider; Fonix receives only a record with no content.',
+    'We collect name, email, WhatsApp and payment confirmation. The app also sends age, setup answers, character choice and open times.',
+    'The website uses GA4, Meta Pixel and TikTok Pixel, plus an anonymous visit count.',
+    'Awareness and camera are on by default. When they look, a screenshot or photo goes to the AI. Both can be turned off.',
+    'Your data is never sold and never used to train AI.',
+  ] },
+  { heading: '1. Introduction and scope', paragraphs: ['This policy covers the website, checkout, support, licensing and the server-based AI service.'] },
+  { heading: '2. Who we are', paragraphs: ['Usman Ahmad is the controller for GDPR and UK GDPR purposes.'] },
+  { heading: '3. Information we collect', paragraphs: [
+    'Information you give us: name, email, WhatsApp or phone, plan, payment method and payment confirmation (which may include a reference, account name, amount and date), and your Device ID when you request a key. During setup: name, age, WhatsApp, character and setup answers, plus the kind of name chosen (never the words typed). Support messages and feedback.',
+    'Collected automatically: IP address, approximate location, browser, device, OS, referrer, pages and time; country for pricing; licence and activation data (account ID, computer ID, version, OS, device count); and character type (not names or custom instructions).',
+    'From other sources: ad and analytics platforms, payment and messaging platforms, and Google sign-in (name, email, picture).',
+    'Usage measurement: each app open, and for each assistant task the outcome, error type, number of steps, tool names, duration, voice used and whether your own key was used. Never prompt text, voice, screen content, file names, tool inputs or outputs, or history.',
+    'Website support assistant: messages are sent to Anthropic. Fonix keeps the conversation, page, country, user-agent and a one-way IP hash. It never asks for payment details or passwords.',
+  ] },
+  { heading: '4. How we use your information', paragraphs: ['To process orders, verify payments, prevent fraud, enforce licence and device limits, give support, send transactional messages, meet accounting and tax duties, run analytics, measure ads and keep things secure. We do not train AI on your data, and we do not sell or rent it.'] },
+  { heading: '5. Legal bases', paragraphs: ['For the EEA and UK: contract, legitimate interests, consent for marketing, and legal obligations.'] },
+  { heading: '6. Your content: what stays local and what reaches us', paragraphs: [
+    'Stays on your computer: files, folders, apps, chat history, settings and memory. It leaves only when you ask Fonix to read or attach a file (the relevant part is sent) or when a screenshot is taken.',
+    'Through our servers: prompts, commands and voice go to the gateway and the AI model. Voice audio is never stored. A shortened copy of each request is kept with the tools used and the start of the answer; emails, phone numbers, card or bank numbers and API keys are stripped, folder paths are cut to file names, and links to site names. These notes are normally deleted within 48 hours and never kept beyond seven days. A short session summary is kept against your account, readable only by you and authorised staff, and deletable on request. Third-party model providers may not train on the content.',
+    'Awareness (v3.1.10+): on by default and switchable in the title bar or Settings. It notices the active app, time worked, away status and meeting mic use, and takes occasional screenshots. It stays quiet during calls and excludes private-browsing and password-manager windows.',
+    'Memory (v3.1.10+): conversations and facts are stored in a database on your computer with local backups. You can view, edit, forget, pause or export them.',
+    'Camera (v3.1.11+): one photo on "look at me", or up to three photos about a second apart when Awareness checks in. Still photos only, with the camera off after capture. Photos go to the AI with the request and are not stored unless kept as a visual memory.',
+    'Face Lock (v3.1.11): optional and off by default, Windows only. The encrypted face print and passcode stay on your computer and are deleted if you turn it off.',
+    'Fonix Remote: call audio goes direct or through a Cloudflare relay and is not recorded. Notification logs without text are deleted after 30 days.',
+    'Visual memories (v3.1.25+): kept only if you ask or agree. Teaching a face creates a face print and card photo that stay on your computer; "Forget my face" deletes them.',
+  ] },
+  { heading: '7. Cookies', paragraphs: ['Essential cookies and local storage, GA4, Meta and TikTok pixels, and our own visit counter with a random ID. Server-side Meta Conversions API and TikTok Events API may use IP, browser data, identifiers and hashed account IDs.'] },
+  { heading: '8. How we share information', paragraphs: ['With the service providers listed below, when legally required, to prevent fraud or protect safety, and in a business sale. We do not sell your data.'] },
+  { heading: '9. Service providers', list: ['Netlify (hosting and functions)', 'Supabase (database and auth)', 'Resend (email)', 'Google Cloud (AI gateway)', 'Cloudflare (website, downloads, call relay)', 'Google Analytics 4, TikTok and Meta (analytics and ads)', 'AI model providers', 'Anthropic (payment-screenshot vision model and website assistant)', 'AnyDesk (only for live remote setup, with your permission, never recorded)'] },
+  { heading: '10. International transfers', paragraphs: ['We operate from Pakistan and use providers worldwide, including the US and EU, under Standard Contractual Clauses or the UK equivalent.'] },
+  { heading: '11. How long we keep information', paragraphs: ['Order and licence records while valid plus accounting and legal periods. Support records while useful. Task summaries while your account exists. Website support-assistant conversations are deleted after 180 days.'] },
+  { heading: '12. How we protect information', paragraphs: ['Encryption, restricted admin access, row-level database controls, keys held in server environment variables, and hashed ad data. We will notify you of a breach as required.'] },
+  { heading: '13. Your privacy rights', paragraphs: ['Access, correction, deletion, restriction or objection, portability and withdrawal of consent. We reply within 30 days, free of charge.'] },
+  { heading: '14. California', paragraphs: ['CCPA/CPRA rights apply. We do not sell data for money; ad measurement may count as "sharing". Email us with the subject "Do Not Sell or Share" to opt out.'] },
+  { heading: '15. Marketing', paragraphs: ['Upgrade emails include an unsubscribe link. Transactional messages continue.'] },
+  { heading: '16. Children\'s privacy', paragraphs: ['Fonix is for people aged 18 and over.'] },
+  { heading: '17. Changes', paragraphs: ['We revise the Effective date and flag material changes.'] },
+  { heading: '18. Contact and complaints', paragraphs: ['Email sachinsap20@gmail.com. Users in the EEA or UK may complain to their supervisory authority.'] },
+];
+---
+
+<InfoPage title="Privacy Policy — Fonix AI" description="What Fonix AI keeps on your PC, what goes to the AI, and how your data is handled." h1="Privacy Policy" meta="Effective 28 July 2026 · Last updated 24 November 2026" blocks={blocks} legal={true} cta={false} />

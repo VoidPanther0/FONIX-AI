@@ -1,0 +1,87 @@
+---
+// Three plans, rendered with built-in defaults and refreshed from GET /api/config/public.
+// OWNER: placeholder prices live here (and in worker/routes/app.ts DEFAULT_PLANS); the admin panel's
+// payment_config `plans[]` overrides them live without a redeploy.
+const PLANS = [
+  { code: 'monthly', name: 'Fonix Monthly', badge: '', term: '30 days', priceUsd: 9, pricePkr: 2500,
+    features: ['Full Fonix AI on one Windows PC', 'Key runs for exactly 30 days from activation', 'Bring your own API keys', 'Updates while your key is active', 'Support by email'] },
+  { code: 'yearly', name: 'Fonix Yearly', badge: 'Best value', term: '365 days', priceUsd: 49, pricePkr: 13500,
+    features: ['Full Fonix AI on one Windows PC', 'Key runs for exactly 365 days from activation', 'Bring your own API keys', 'Updates while your key is active', 'Support by email'] },
+  { code: 'lifetime', name: 'Fonix Lifetime', badge: 'Yours for life', term: 'one-time', priceUsd: 59, pricePkr: 15700,
+    features: ['Full Fonix AI on one Windows PC', 'Never expires', 'Bring your own API keys', 'All updates included', 'Priority support'] },
+];
+const { headingLevel = 'h2' } = Astro.props;
+const H = headingLevel as 'h2' | 'h3';
+---
+
+<div class="pc-grid" id="plan-cards">
+  {PLANS.map((p) => (
+    <article class:list={['pc-card', { 'pc-featured': p.code === 'yearly' }]} data-plan={p.code}>
+      <div class="pc-badge" hidden={!p.badge}>{p.badge}</div>
+      <H class="pc-name">{p.name}</H>
+      <div class="pc-price"><span class="pc-amount" data-usd>${p.priceUsd}</span><span class="pc-term">{p.term}</span></div>
+      <p class="pc-pkr" data-pkr>or PKR {p.pricePkr.toLocaleString('en-US')}</p>
+      <ul class="pc-list">
+        {p.features.map((f) => <li>{f}</li>)}
+      </ul>
+      <a class="btn-pill btn-pill-primary pc-btn" data-cta href="/login?next=/account%23request">Get license key</a>
+    </article>
+  ))}
+</div>
+<p class="pc-how">Buy a key, activate it on your Fonix account page, and you are set. One key = one Google account = one device. Monthly and Yearly keys run for exactly 30 and 365 days from activation; Lifetime never expires. Fonix runs on your own API keys.</p>
+<p class="pc-pay" id="pc-pay" hidden></p>
+
+<script>
+  const root = document.getElementById('plan-cards');
+  const LABELS: Record<string, string> = { bank: 'bank transfer', bank_transfer: 'bank transfer', jazzcash: 'JazzCash', easypaisa: 'Easypaisa', binance: 'Binance Pay', binance_pay: 'Binance Pay', redotpay: 'RedotPay', crypto: 'crypto', crypto_usdt: 'USDT', card: 'card' };
+  const TERM: Record<string, string> = { monthly: '30 days', yearly: '365 days', lifetime: 'one-time' };
+  const setCta = (signedIn: boolean) => {
+    root?.querySelectorAll<HTMLAnchorElement>('[data-cta]').forEach((a) => { a.href = signedIn ? '/account#request' : '/login?next=/account%23request'; });
+  };
+  fetch('/api/me', { credentials: 'same-origin' }).then((r) => setCta(r.ok)).catch(() => {});
+  fetch('/api/config/public').then((r) => r.json()).then((d) => {
+    const plans: any[] = Array.isArray(d?.plans) ? d.plans : [];
+    for (const p of plans) {
+      const card = root?.querySelector<HTMLElement>(`[data-plan="${p.code}"]`);
+      if (!card) continue;
+      if (typeof p.priceUsd === 'number') (card.querySelector('[data-usd]') as HTMLElement).textContent = '$' + p.priceUsd;
+      if (typeof p.pricePkr === 'number') (card.querySelector('[data-pkr]') as HTMLElement).textContent = 'or PKR ' + p.pricePkr.toLocaleString('en-US');
+      if (p.name) (card.querySelector('.pc-name') as HTMLElement).textContent = p.name;
+      const b = card.querySelector('.pc-badge') as HTMLElement;
+      if (p.badge) { b.textContent = p.badge; b.hidden = false; }
+      if (Array.isArray(p.features) && p.features.length) {
+        const ul = card.querySelector('.pc-list') as HTMLElement;
+        ul.replaceChildren(...p.features.map((f: string) => { const li = document.createElement('li'); li.textContent = f; return li; }));
+      }
+      (card.querySelector('.pc-term') as HTMLElement).textContent = TERM[p.code] || '';
+    }
+    const m = d?.methods && typeof d.methods === 'object' ? d.methods : {};
+    const names = Object.keys(m).filter((k) => m[k] && m[k].enabled === true && LABELS[k]).map((k) => LABELS[k]);
+    const uniq = [...new Set(names)];
+    const el = document.getElementById('pc-pay');
+    if (el && uniq.length) {
+      el.textContent = 'Pay by ' + (uniq.length > 1 ? uniq.slice(0, -1).join(', ') + ' or ' + uniq[uniq.length - 1] : uniq[0]) + '; we send you the key.';
+      el.hidden = false;
+    }
+  }).catch(() => {});
+</script>
+
+<style is:global>
+  .pc-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.25rem; max-width: 1040px; margin: 0 auto; }
+  .pc-card { padding: 2rem 1.75rem; border-radius: 1.5rem; position: relative; display: flex; flex-direction: column; border: 1px solid rgba(255,255,255,0.08); background: rgba(255,255,255,0.025); }
+  .pc-featured { background: linear-gradient(180deg, rgba(34,211,238,0.09), rgba(255,255,255,0.02)); border-color: rgba(34,211,238,0.28); }
+  .pc-badge { align-self: flex-start; font-size: 11px; font-weight: 600; padding: 0.35rem 0.75rem; border-radius: 999px; background: rgba(34,211,238,0.12); color: #22d3ee; margin-bottom: 1rem; }
+  .pc-badge[hidden] { display: block; visibility: hidden; }
+  .pc-name { font-size: 1.35rem; margin: 0 0 0.75rem; font-weight: 600; letter-spacing: -0.02em; }
+  .pc-price { display: flex; align-items: baseline; gap: 0.5rem; }
+  .pc-amount { font-size: 2.8rem; font-weight: 700; letter-spacing: -0.04em; line-height: 1; }
+  .pc-term { color: #9ca3af; font-size: 0.95rem; }
+  .pc-pkr { color: #6b7280; font-size: 0.85rem; margin: 0.4rem 0 1.5rem; }
+  .pc-list { list-style: none; padding: 0; margin: 0 0 1.75rem; display: flex; flex-direction: column; gap: 0.7rem; flex: 1; }
+  .pc-list li { padding-left: 1.25rem; position: relative; font-size: 0.92rem; color: #d1d5db; line-height: 1.5; }
+  .pc-list li::before { content: ''; position: absolute; left: 0; top: 0.55em; width: 6px; height: 6px; border-radius: 50%; background: #22d3ee; }
+  .pc-btn { width: 100%; justify-content: center; text-align: center; }
+  .pc-how, .pc-pay { max-width: 46rem; margin: 1.75rem auto 0; text-align: center; color: #9ca3af; font-size: 0.9rem; line-height: 1.7; }
+  .pc-pay { margin-top: .6rem; color: #d1d5db; }
+  @media (max-width: 900px) { .pc-grid { grid-template-columns: 1fr; max-width: 460px; } }
+</style>

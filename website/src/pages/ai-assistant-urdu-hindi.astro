@@ -1,0 +1,30 @@
+---
+import InfoPage from '../components/InfoPage.astro';
+const blocks = [
+  { heading: 'Bol ke dekho', sub: 'Aise commands, aise results.', list: [
+    '"Fonix, main aa gaya." Fonix aapko naam se greet karta hai.',
+    '"YouTube kholo aur lofi music chalao." Browser khulta hai aur music chalta hai.',
+    '"Mera PC slow kyun hai?" Woh system check karke batata hai kaun si app sab se zyada RAM le rahi hai.',
+    '"WhatsApp pe Ali ko bolo main aa raha hoon." Message hands-free chala jata hai.',
+  ] },
+  { heading: 'AI assistant kaise download kare', steps: [
+    { title: 'Download karo', text: 'Free Windows 10/11 64-bit installer.' },
+    { title: 'Install karo (2 minute)', text: 'Koi coding nahi chahiye.' },
+    { title: 'Plan chuno aur key lo', text: 'Monthly (30 din), Yearly (365 din) ya Lifetime. Key lein aur app mein activate karein. Ek key = ek Google account = ek device. Key ke liye email karein.' },
+    { title: 'Baat shuru karo', text: 'Mic on karo aur "Hello Fonix" bolo.' },
+  ] },
+  { cards: [
+    { title: 'Files aapke PC pe', text: 'Files upload nahi hoti. Camera aur Awareness aap ke control mein hain.' },
+    { title: 'Teen plan', text: 'Monthly, Yearly aur Lifetime. Apni API keys istemal hoti hain.' },
+    { title: 'Urdu support (WhatsApp)', text: 'Founder Pakistani hain, aur support Urdu mein milta hai.' },
+  ] },
+];
+const faqs = [
+  { q: 'AI assistant kaise download karun?', a: 'Free Windows installer download karein, plan chunein, aur license key mil jati hai jo app mein activate hoti hai. Aap ki apni API keys chalti hain.' },
+  { q: 'Kya Roman Urdu/Hindi samajhta hai?', a: 'Haan. Aap Roman Urdu ya Hindi mix mein bol sakte hain, aur character usi mix mein jawab deta hai.' },
+  { q: 'Kya yeh local aur safe hai?', a: 'Yeh internet par AI provider se chalta hai aur internet chahiye. Files tab tak PC par rehti hain jab tak aap parhne ko na kahein. Awareness aur camera default par on hain aur band kiye ja sakte hain. Audio record nahi hota aur data becha nahi jata.' },
+  { q: 'Pakistan/India se payment kaise karein?', a: 'Pakistan ke liye JazzCash aur bank transfer, aur crypto (Binance). Payment ke baad hum aap ko key bhej dete hain.' },
+];
+---
+
+<InfoPage title="AI Assistant Kaise Download Kare — PC Awaz Se Control Karo | Fonix AI" description="Fonix AI: Windows PC par AI character jo Urdu/Hindi mein baat karta hai." h1="Apne PC se baat karo." intro="Aap ke Windows PC ke andar rehne wala AI character. Apni awaaz mein baat karta hai, aap ko yaad rakhta hai, aur chhote kaam voice se kar deta hai. Yeh ek experience hai, business automation nahi." blocks={blocks} faqs={faqs} />

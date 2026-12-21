@@ -1,0 +1,139 @@
+---
+import Layout from '../layouts/Layout.astro';
+
+interface Block {
+  heading?: string;
+  sub?: string;
+  paragraphs?: string[];
+  list?: string[];
+  cards?: { title: string; text: string; href?: string }[];
+  steps?: { title: string; text?: string }[];
+  table?: { head: string[]; rows: string[][] };
+}
+interface Faq { q: string; a: string }
+interface Props {
+  title: string;
+  description: string;
+  eyebrow?: string;
+  h1: string;
+  intro?: string;
+  meta?: string;
+  blocks?: Block[];
+  faqs?: Faq[];
+  legal?: boolean;
+  cta?: boolean;
+}
+const { title, description, eyebrow, h1, intro, meta, blocks = [], faqs = [], legal = false, cta = true } = Astro.props;
+---
+
+<Layout title={title} description={description}>
+  <main class="ip">
+    <section class="ip-hero">
+      <div class="container-main ip-hero-inner">
+        {eyebrow && <span class="section-label">{eyebrow}</span>}
+        <h1 class="section-title">{h1}</h1>
+        {intro && <p class="section-copy ip-intro">{intro}</p>}
+        {meta && <p class="ip-meta">{meta}</p>}
+      </div>
+    </section>
+
+    <div class={`container-main ip-body ${legal ? 'ip-legal' : ''}`}>
+      {blocks.map((b) => (
+        <section class="ip-block">
+          {b.heading && <h2 class="section-title-md ip-h2">{b.heading}</h2>}
+          {b.sub && <p class="ip-sub">{b.sub}</p>}
+          {b.paragraphs?.map((p) => <p class="ip-p">{p}</p>)}
+          {b.list && <ul class="ip-list">{b.list.map((li) => <li>{li}</li>)}</ul>}
+          {b.cards && (
+            <div class="ip-cards">
+              {b.cards.map((c) =>
+                c.href ? (
+                  <a href={c.href} class="ip-card glass-card"><h3>{c.title}</h3><p>{c.text}</p></a>
+                ) : (
+                  <div class="ip-card glass-card"><h3>{c.title}</h3><p>{c.text}</p></div>
+                )
+              )}
+            </div>
+          )}
+          {b.steps && (
+            <ol class="ip-steps">
+              {b.steps.map((s, i) => (
+                <li><span class="ip-num">{i + 1}</span><div><strong>{s.title}</strong>{s.text && <p>{s.text}</p>}</div></li>
+              ))}
+            </ol>
+          )}
+          {b.table && (
+            <div class="ip-table-wrap">
+              <table class="ip-table">
+                <thead><tr>{b.table.head.map((h) => <th>{h}</th>)}</tr></thead>
+                <tbody>{b.table.rows.map((r) => <tr>{r.map((c) => <td>{c}</td>)}</tr>)}</tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ))}
+
+      {faqs.length > 0 && (
+        <section class="ip-block">
+          <h2 class="section-title-md ip-h2">FAQ</h2>
+          <div class="ip-faqs">
+            {faqs.map((f) => (
+              <details class="ip-faq"><summary>{f.q}</summary><p>{f.a}</p></details>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+
+    {cta && (
+      <section class="ip-cta">
+        <div class="container-main ip-cta-inner">
+          <h2 class="section-title-md" style="text-align:center;">Your desktop is waiting.</h2>
+          <p class="section-copy" style="text-align:center;max-width:620px;margin:1rem auto 2rem;">Download free, then pick Monthly, Yearly or Lifetime and live in 2070.</p>
+          <div class="ip-cta-actions">
+            <a href="/download" class="btn-pill btn-pill-primary">Download for Windows</a>
+            <a href="/pricing" class="btn-pill btn-pill-ghost">View Pricing</a>
+          </div>
+        </div>
+      </section>
+    )}
+  </main>
+</Layout>
+
+<style>
+  .ip { padding-top: 7rem; }
+  .ip-hero { padding: 4rem 0 2rem; }
+  .ip-hero-inner { text-align: center; }
+  .ip-intro { max-width: 44rem; margin: 1.25rem auto 0; }
+  .ip-meta { font-size: 12px; color: #6b7280; margin-top: 1rem; }
+  .ip-body { max-width: 960px; padding-bottom: 3rem; }
+  .ip-legal { max-width: 820px; }
+  .ip-block { padding: 2.25rem 0; }
+  .ip-h2 { margin: 0 0 0.75rem; }
+  .ip-legal .ip-h2 { font-size: 1.35rem; }
+  .ip-sub { color: #9ca3af; margin: 0 0 1.25rem; }
+  .ip-p { color: #b4b8c0; line-height: 1.8; font-size: 0.95rem; margin: 0 0 1rem; }
+  .ip-list { margin: 0 0 1rem; padding-left: 1.2rem; color: #b4b8c0; line-height: 1.8; font-size: 0.95rem; }
+  .ip-list li::marker { color: #22d3ee; }
+  .ip-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 1rem; margin-top: 1rem; }
+  .ip-card { display: block; padding: 1.5rem; border-radius: 1.1rem; }
+  .ip-card h3 { margin: 0 0 0.5rem; font-size: 1.05rem; font-weight: 600; }
+  .ip-card p { margin: 0; color: #9ca3af; font-size: 0.9rem; line-height: 1.65; }
+  a.ip-card:hover { border-color: rgba(34,211,238,0.35); }
+  .ip-steps { list-style: none; padding: 0; margin: 1rem 0 0; display: flex; flex-direction: column; gap: 1rem; }
+  .ip-steps li { display: flex; gap: 1rem; align-items: flex-start; color: #d1d5db; }
+  .ip-steps p { margin: 0.25rem 0 0; color: #9ca3af; font-size: 0.9rem; line-height: 1.6; }
+  .ip-num { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; flex-shrink: 0; font-size: 13px; font-weight: 700; background: rgba(34,211,238,0.1); color: #22d3ee; border: 1px solid rgba(34,211,238,0.2); }
+  .ip-table-wrap { overflow-x: auto; margin-top: 1rem; border: 1px solid rgba(255,255,255,0.08); border-radius: 1rem; }
+  .ip-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  .ip-table th, .ip-table td { padding: 0.85rem 1rem; text-align: left; border-bottom: 1px solid rgba(255,255,255,0.06); color: #d1d5db; }
+  .ip-table th { color: #fff; font-weight: 600; background: rgba(255,255,255,0.03); }
+  .ip-table tr:last-child td { border-bottom: 0; }
+  .ip-faqs { display: flex; flex-direction: column; gap: 0.75rem; }
+  .ip-faq { border: 1px solid rgba(255,255,255,0.08); border-radius: 1rem; background: rgba(255,255,255,0.02); padding: 1rem 1.25rem; }
+  .ip-faq summary { cursor: pointer; font-weight: 500; }
+  .ip-faq p { color: #9ca3af; line-height: 1.75; font-size: 0.93rem; margin: 0.85rem 0 0; }
+  .ip-cta { padding: 3rem 0 5rem; }
+  .ip-cta-inner { padding: 4rem 1.5rem; border-radius: 2rem; background: radial-gradient(ellipse 60% 80% at 50% 0%, rgba(34,211,238,0.1), transparent 65%), rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.08); }
+  .ip-cta-actions { display: flex; justify-content: center; gap: 1rem; flex-wrap: wrap; }
+</style>

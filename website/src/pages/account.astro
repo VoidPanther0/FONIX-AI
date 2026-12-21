@@ -1,0 +1,370 @@
+---
+import Layout from '../layouts/Layout.astro';
+import '../styles/app.css';
+---
+
+<Layout title="My account — Fonix AI" description="Your Fonix AI account and license." noindex>
+  <main class="app-page">
+    <div class="container-main acct">
+      <header class="acct-head glass-card">
+        <img id="avatar" alt="" width="64" height="64" hidden referrerpolicy="no-referrer" />
+        <span class="acct-ini" id="ini" aria-hidden="true">?</span>
+        <div class="acct-who">
+          <h1 id="name">My account</h1>
+          <p class="app-sub" id="email">Loading…</p>
+        </div>
+        <button class="btn btn-danger btn-sm" id="signout" type="button">Sign out</button>
+      </header>
+      <p class="msg msg-err" id="err" role="alert"></p>
+
+      <section class="glass-card app-card" aria-labelledby="lic-h">
+        <div class="lic-top">
+          <h2 id="lic-h">License</h2>
+          <span class="chip chip-none" id="chip" role="status">Checking…</span>
+        </div>
+        <p class="lic-plan" id="lic-plan">—</p>
+        <div id="lic-details" hidden>
+          <div class="bar-wrap" id="bar-wrap" hidden>
+            <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="License time remaining" id="bar"><i id="bar-fill"></i></div>
+            <p class="small muted" id="bar-text"></p>
+          </div>
+          <dl class="kv">
+            <div><dt>Valid until</dt><dd id="valid">—</dd></div>
+            <div><dt>Key</dt><dd id="hint" class="mono">—</dd></div>
+            <div><dt>Device</dt><dd id="device">—</dd></div>
+          </dl>
+          <p class="small muted">One key = one Google account = one device. To move to a new PC, ask support to reset the device. The owner can do this for you.</p>
+        </div>
+        <p class="small muted" id="lic-none" hidden>No license is linked to this account yet. Request a key below, then activate it on this page.</p>
+        <p class="small"><button class="link" type="button" id="refresh">Refresh</button> <span class="muted" id="checked"></span></p>
+      </section>
+
+      <section class="glass-card app-card" id="activate" aria-labelledby="act-h">
+        <h2 id="act-h">Activate a license key</h2>
+        <p class="app-sub" style="margin-bottom:1.2rem;">Paste the key you received and the Device ID from Fonix → Settings → Subscription. The key is bound to that PC.</p>
+        <form id="act-form" autocomplete="off">
+          <div class="field">
+            <label for="act-key">License key</label>
+            <input class="input mono" id="act-key" placeholder="FNX-XXXX-XXXX-XXXX-XXXX" maxlength="24" spellcheck="false" autocomplete="off" required />
+          </div>
+          <div class="field">
+            <label for="act-dev">Device ID</label>
+            <input class="input mono" id="act-dev" maxlength="128" spellcheck="false" autocomplete="off" required aria-describedby="act-dev-help" />
+            <small id="act-dev-help">Open Fonix → Settings → Subscription → Copy device ID</small>
+          </div>
+          <div class="row-actions">
+            <button class="btn btn-primary" type="submit" id="act-btn">Activate</button>
+          </div>
+          <p class="msg msg-ok" id="act-ok" role="status" style="margin-top:1rem;"></p>
+          <p class="msg msg-err" id="act-err" role="alert" style="margin-top:1rem;"></p>
+        </form>
+      </section>
+
+      <section class="glass-card app-card" id="request" aria-labelledby="req-h">
+        <div class="lic-top">
+          <h2 id="req-h">Request a 3-day license key</h2>
+          <span class="chip chip-none" id="req-chip" role="status">Checking…</span>
+        </div>
+        <p class="app-sub" style="margin-bottom:1.2rem;">Every request is for a <strong>3-day license</strong>. After the 3 days are over, you can send a new request. Tell us your Device ID and we send a key bound to your PC.</p>
+        <p class="req-gate" id="req-gate" role="status" hidden></p>
+        <form id="req-form" autocomplete="off">
+          <fieldset class="plan-pick plan-one">
+            <legend>Plan</legend>
+            <label><input type="radio" name="plan" value="3-Day License (3 days)" checked /> <span><strong>3-Day License</strong><small>3 days from activation</small></span></label>
+          </fieldset>
+          <div class="field">
+            <label for="dev">Device ID</label>
+            <input class="input mono" id="dev" maxlength="128" spellcheck="false" autocomplete="off" required aria-describedby="dev-help" />
+            <small id="dev-help">Open Fonix → Settings → Subscription → Copy device ID</small>
+          </div>
+          <div class="field">
+            <label for="note">Note (optional)</label>
+            <textarea class="textarea" id="note" rows="3" maxlength="600"></textarea>
+          </div>
+          <div class="row-actions">
+            <button class="btn btn-primary" type="submit" id="req-send" disabled>Send request</button>
+            <button class="btn btn-ghost" type="button" id="copy" disabled>Copy request message</button>
+          </div>
+          <p class="msg msg-ok" id="req-ok" role="status" style="margin-top:1rem;"></p>
+          <p class="msg msg-err" id="req-err" role="alert" style="margin-top:1rem;"></p>
+        </form>
+      </section>
+
+      <div class="row-actions acct-foot">
+        <a class="btn btn-ghost" href="/download">Download Fonix</a>
+        <a class="btn btn-ghost" id="admin-link" href="/admin" hidden>Admin panel</a>
+      </div>
+    </div>
+  </main>
+</Layout>
+
+<script>
+  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+  let supportEmail = 'sachinsap20@gmail.com';
+  let userEmail = '';
+  let userName = '';
+  const fmt = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+  const DEVICE_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{5,127}$/;
+  const KEY_RE = /^FNX(-[A-Z0-9]{4}){4}$/;
+  const savedDevice = (): string => { try { return localStorage.getItem('fonix.deviceId') || ''; } catch { return ''; } };
+  const saveDevice = (v: string) => { try { if (v) localStorage.setItem('fonix.deviceId', v); } catch {} };
+
+  async function load() {
+    const res = await fetch('/api/me', { credentials: 'same-origin' });
+    if (res.status === 401) { location.replace('/login?next=' + encodeURIComponent('/account' + location.hash)); return; }
+    const data = await res.json().catch(() => null);
+    if (!data || !data.ok) { $('err').textContent = 'Could not load your account.'; return; }
+    userEmail = data.user.email || ''; userName = data.user.name || '';
+    $('name').textContent = userName || 'My account';
+    $('email').textContent = userEmail;
+    $('ini').textContent = (userName || userEmail || '?').trim().charAt(0).toUpperCase();
+    if (data.user.avatarUrl) {
+      const a = $('avatar') as HTMLImageElement;
+      a.onerror = () => { a.hidden = true; $('ini').hidden = false; };
+      a.onload = () => { $('ini').hidden = true; a.hidden = false; };
+      a.src = data.user.avatarUrl;
+    }
+    if (data.user.isAdmin) $('admin-link').hidden = false;
+  }
+
+  function setChip(kind: 'active' | 'expired' | 'none', text: string) {
+    const c = $('chip');
+    c.className = 'chip chip-' + kind;
+    c.textContent = text;
+  }
+
+  async function loadLicense(deviceId = savedDevice()) {
+    $('checked').textContent = '';
+    const q = deviceId ? '?deviceId=' + encodeURIComponent(deviceId) : '';
+    const res = await fetch('/api/license/status' + q, { credentials: 'same-origin' });
+    const d = await res.json().catch(() => null);
+    $('lic-details').hidden = true; $('lic-none').hidden = true;
+    if (!d || !d.ok) {
+      setChip('none', 'Unavailable');
+      $('lic-plan').textContent = (d && d.message) || 'License status is unavailable right now.';
+      return;
+    }
+    $('checked').textContent = 'Checked just now';
+    if (!d.active && !d.expired) {
+      setChip('none', 'No license'); $('lic-plan').textContent = 'No license'; $('lic-none').hidden = false; return;
+    }
+    const plan = d.plan ? String(d.plan).charAt(0).toUpperCase() + String(d.plan).slice(1) : 'Fonix';
+    const lifetime = d.lifetime === true || (d.active && !d.expired && !d.expiresAt);
+    $('lic-details').hidden = false;
+    $('hint').textContent = d.licenseKey || d.keyHint || '—';
+    $('device').textContent = d.deviceName || (d.deviceMatch ? 'This device' : '—');
+    if (d.expired) {
+      setChip('expired', 'Expired');
+      $('lic-plan').textContent = plan + ' license';
+      $('valid').textContent = d.expiresAt ? 'Expired on ' + fmt(d.expiresAt) : 'Expired';
+      $('bar-wrap').hidden = true;
+      return;
+    }
+    setChip('active', 'Active');
+    if (lifetime) {
+      $('lic-plan').textContent = 'Lifetime license';
+      $('valid').textContent = 'Never expires';
+      $('bar-wrap').hidden = true;
+      return;
+    }
+    $('lic-plan').textContent = plan + ' license';
+    $('valid').textContent = d.expiresAt ? fmt(d.expiresAt) : '—';
+    if (typeof d.daysLeft === 'number') {
+      const total = typeof d.durationDays === 'number' && d.durationDays > 0 ? d.durationDays : d.plan === 'yearly' ? 365 : 30;
+      const pct = Math.max(0, Math.min(100, Math.round((d.daysLeft / total) * 100)));
+      $('bar-wrap').hidden = false;
+      $('bar').setAttribute('aria-valuenow', String(pct));
+      ($('bar-fill') as HTMLElement).style.width = pct + '%';
+      $('bar-text').textContent = d.daysLeft + ' day' + (d.daysLeft === 1 ? '' : 's') + ' left';
+    } else { $('bar-wrap').hidden = true; }
+  }
+
+  function message(): string {
+    const f = $('req-form') as HTMLFormElement;
+    const plan = (f.querySelector('input[name=plan]:checked') as HTMLInputElement)?.value || '';
+    const dev = ($('dev') as HTMLInputElement).value.trim();
+    const note = ($('note') as HTMLTextAreaElement).value.trim();
+    return ['Hello, I would like a Fonix 3-day license key.', '', 'Plan: ' + plan, 'Device ID: ' + dev, 'Account: ' + userEmail + (userName ? ' (' + userName + ')' : ''), note ? 'Note: ' + note : ''].filter((l, i, a) => l !== '' || i < 2 || a[i - 1] !== '').join('\n');
+  }
+  function valid(): boolean {
+    const dev = ($('dev') as HTMLInputElement).value.trim();
+    $('req-ok').textContent = ''; $('req-err').textContent = '';
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{5,127}$/.test(dev)) { $('req-err').textContent = 'Paste your Device ID from Fonix → Settings → Subscription → Copy device ID.'; ($('dev') as HTMLInputElement).focus(); return false; }
+    return true;
+  }
+  function setRequestChip(kind: 'active' | 'none', text: string) {
+    const c = $('req-chip');
+    c.className = 'chip chip-' + kind;
+    c.textContent = text;
+  }
+  function setRequestAllowed(allowed: boolean, text: string, kind: 'ok' | 'warn') {
+    const gate = $('req-gate');
+    gate.hidden = false;
+    gate.className = 'req-gate req-gate-' + kind;
+    gate.textContent = text;
+    ($('req-send') as HTMLButtonElement).disabled = !allowed;
+    ($('copy') as HTMLButtonElement).disabled = !allowed;
+  }
+  async function loadRequest() {
+    setRequestChip('none', 'Checking…');
+    $('req-gate').hidden = true;
+    try {
+      const res = await fetch('/api/license/request', { credentials: 'same-origin' });
+      const d = await res.json().catch(() => null);
+      if (!res.ok || !d || !d.ok) {
+        // Tracking is unavailable: keep the email fallback usable.
+        setRequestChip('none', 'Ready');
+        setRequestAllowed(true, 'Request tracking is unavailable right now, but you can still send the request to support.', 'warn');
+        return;
+      }
+      if (d.canRequest === true) {
+        setRequestChip('active', 'Ready');
+        setRequestAllowed(true, 'You can send a request now. After sending, a new request opens again in 3 days.', 'ok');
+        return;
+      }
+      if (d.hasActiveLicense) {
+        setRequestChip('active', 'Active');
+        setRequestAllowed(false, d.licenseExpiresAt
+          ? 'Your license is active until ' + fmt(d.licenseExpiresAt) + '. You can request a new 3-day license after it ends.'
+          : 'Your license is active and does not expire. No new request is needed.', 'warn');
+        return;
+      }
+      if (typeof d.nextRequestAt === 'string' && d.nextRequestAt) {
+        const ms = new Date(d.nextRequestAt).getTime() - Date.now();
+        const days = Math.max(1, Math.ceil(ms / 86400000));
+        setRequestChip('none', 'Wait');
+        setRequestAllowed(false, 'You already sent a request. You can send a new one on ' + fmt(d.nextRequestAt) + ' (' + days + ' day' + (days === 1 ? '' : 's') + ' left).', 'warn');
+        return;
+      }
+      setRequestChip('none', 'Unavailable');
+      setRequestAllowed(false, 'You cannot send a request right now. Please contact support.', 'warn');
+    } catch {
+      setRequestChip('none', 'Ready');
+      setRequestAllowed(true, 'Could not check your request status. You can still send the request to support.', 'warn');
+    }
+  }
+  $('req-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (!valid()) return;
+    const send = $('req-send') as HTMLButtonElement;
+    send.disabled = true;
+    send.textContent = 'Sending…';
+    $('req-ok').textContent = ''; $('req-err').textContent = '';
+    try {
+      const res = await fetch('/api/license/request', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: ($('dev') as HTMLInputElement).value.trim(),
+          note: ($('note') as HTMLTextAreaElement).value.trim(),
+        }),
+      });
+      const d = await res.json().catch(() => null);
+      if (!res.ok || !d || !d.ok) {
+        $('req-err').textContent = (d && d.message) || 'Could not send your request. Please try again.';
+        await loadRequest();
+        return;
+      }
+      const next = typeof d.nextRequestAt === 'string' ? ' You can request again after ' + fmt(d.nextRequestAt) + '.' : '';
+      $('req-ok').textContent = 'Request sent. It is recorded for support; your email app should open with the message ready to send.' + next;
+      location.href = 'mailto:' + supportEmail + '?subject=' + encodeURIComponent('Fonix 3-day license request') + '&body=' + encodeURIComponent(message());
+      await loadRequest();
+    } catch {
+      $('req-err').textContent = 'Network error. Please try again.';
+      await loadRequest();
+    } finally {
+      send.textContent = 'Send request';
+    }
+  });
+  $('copy').addEventListener('click', async () => {
+    if (!valid()) return;
+    try { await navigator.clipboard.writeText(message()); $('req-ok').textContent = 'Copied. Send it to ' + supportEmail + '.'; }
+    catch { $('req-err').textContent = 'Could not copy. Select the text and copy it manually.'; }
+  });
+  for (const id of ['dev', 'act-dev']) {
+    const el = $(id) as HTMLInputElement;
+    if (!el.value) el.value = savedDevice();
+    el.addEventListener('input', () => saveDevice(el.value.trim()));
+  }
+  $('act-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const key = ($('act-key') as HTMLInputElement).value.trim().toUpperCase();
+    const deviceId = ($('act-dev') as HTMLInputElement).value.trim();
+    $('act-ok').textContent = ''; $('act-err').textContent = '';
+    if (!KEY_RE.test(key)) { $('act-err').textContent = 'Keys look like FNX-XXXX-XXXX-XXXX-XXXX.'; ($('act-key') as HTMLInputElement).focus(); return; }
+    if (!DEVICE_RE.test(deviceId)) { $('act-err').textContent = 'Paste your Device ID from Fonix → Settings → Subscription → Copy device ID.'; ($('act-dev') as HTMLInputElement).focus(); return; }
+    const btn = $('act-btn') as HTMLButtonElement;
+    btn.disabled = true; btn.textContent = 'Activating…';
+    try {
+      const res = await fetch('/api/license/activate', {
+        method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ key, deviceId }),
+      });
+      const d = await res.json().catch(() => null);
+      if (d && d.ok) {
+        saveDevice(deviceId);
+        $('act-ok').textContent = d.message || 'License activated on this device.';
+        ($('act-key') as HTMLInputElement).value = '';
+        await loadLicense(deviceId);
+        await loadRequest();
+        $('lic-h').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else {
+        $('act-err').textContent = (d && d.message) || 'This key could not be activated.';
+      }
+    } catch {
+      $('act-err').textContent = 'Network error. Check your connection and try again.';
+    } finally {
+      btn.disabled = false; btn.textContent = 'Activate';
+    }
+  });
+  $('refresh').addEventListener('click', () => { loadLicense().catch(() => {}); loadRequest().catch(() => {}); });
+  $('signout').addEventListener('click', async () => {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    try { sessionStorage.removeItem('fonix-nav-user'); } catch {}
+    location.assign('/login');
+  });
+  fetch('/api/config/public').then((r) => r.json()).then((d) => { if (d && typeof d.supportEmail === 'string' && d.supportEmail) supportEmail = d.supportEmail; }).catch(() => {});
+  loadLicense().catch(() => { setChip('none', 'Unavailable'); });
+  loadRequest().catch(() => {});
+  load().catch(() => { $('err').textContent = 'Network error.'; });
+</script>
+
+<style is:global>
+  .acct { max-width: 760px; display: flex; flex-direction: column; gap: 1.25rem; }
+  .acct-head { display: flex; align-items: center; gap: 1rem; padding: 1.25rem 1.5rem; border-radius: 1.5rem; flex-wrap: wrap; }
+  .acct-head img, .acct-ini { width: 64px; height: 64px; border-radius: 999px; object-fit: cover; flex-shrink: 0; }
+  .acct-ini { display: grid; place-items: center; font-size: 1.5rem; font-weight: 700; background: rgba(34,211,238,.12); color: #22d3ee; }
+  .acct-who { flex: 1; min-width: 0; }
+  .acct-who h1 { font-size: 1.4rem; margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+  .acct-who .app-sub { margin: .15rem 0 0; overflow-wrap: anywhere; }
+  .app-card h2 { font-size: 1.15rem; margin: 0; font-weight: 600; }
+  .lic-top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .6rem; }
+  .lic-plan { font-size: 1.7rem; font-weight: 700; letter-spacing: -.02em; margin: 0 0 1rem; }
+  .chip { font-size: .75rem; font-weight: 600; padding: .3rem .7rem; border-radius: 999px; border: 1px solid transparent; }
+  .chip-active { background: rgba(52,211,153,.12); color: #6ee7b7; border-color: rgba(52,211,153,.35); }
+  .chip-expired { background: rgba(248,113,113,.1); color: #fca5a5; border-color: rgba(248,113,113,.35); }
+  .chip-none { background: rgba(255,255,255,.05); color: #9ca3af; border-color: rgba(255,255,255,.12); }
+  .bar { height: 10px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #22d3ee, #34d399); border-radius: 999px; transition: width .4s; }
+  .bar-wrap { margin-bottom: 1rem; }
+  .bar-wrap p { margin: .4rem 0 0; }
+  .kv { display: grid; grid-template-columns: repeat(3, 1fr); gap: .75rem; margin: 0 0 1rem; }
+  .kv div { padding: .8rem .9rem; border: 1px solid rgba(255,255,255,.08); border-radius: .9rem; background: rgba(255,255,255,.02); min-width: 0; }
+  .kv dt { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: #9ca3af; margin-bottom: .25rem; }
+  .kv dd { margin: 0; font-size: .92rem; overflow-wrap: anywhere; }
+  .plan-pick { border: 0; padding: 0; margin: 0 0 1rem; display: grid; grid-template-columns: repeat(3, 1fr); gap: .6rem; }
+  .plan-pick legend { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: #9ca3af; margin-bottom: .5rem; padding: 0; }
+  .plan-pick label { display: flex; gap: .6rem; align-items: center; padding: .8rem; border: 1px solid rgba(255,255,255,.12); border-radius: .9rem; cursor: pointer; }
+  .plan-pick label:has(input:checked) { border-color: rgba(34,211,238,.6); background: rgba(34,211,238,.06); }
+  .plan-pick label:focus-within { outline: 2px solid rgba(34,211,238,.6); outline-offset: 2px; }
+  .plan-pick small { display: block; color: #9ca3af; font-size: .75rem; }
+  .plan-pick strong { font-weight: 600; }
+  .plan-pick.plan-one { grid-template-columns: 1fr; }
+  .req-gate { font-size: .88rem; line-height: 1.55; padding: .8rem 1rem; border-radius: .85rem; margin: 0 0 1.1rem; border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.04); color: #d1d5db; }
+  .req-gate-ok { background: rgba(52,211,153,.08); border-color: rgba(52,211,153,.28); color: #a7f3d0; }
+  .req-gate-warn { background: rgba(252,211,77,.08); border-color: rgba(252,211,77,.28); color: #fde68a; }
+  .acct-foot { justify-content: center; }
+  #request { scroll-margin-top: 6rem; }
+  @media (max-width: 640px) { .kv, .plan-pick { grid-template-columns: 1fr; } .acct-head { padding: 1rem; } }
+</style>

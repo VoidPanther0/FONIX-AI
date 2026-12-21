@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="robots" content="noindex">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Fonix Remote</title>
+  <link rel="manifest" href="/app/manifest.json">
+  <link rel="icon" type="image/png" href="/app/logo.png">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="stylesheet" href="/app/app.css">
+</head>
+<body>
+  <main id="auth" class="screen on">
+    <div class="card">
+      <img src="/app/logo.png" alt="" width="64" height="64">
+      <h1>Fonix Remote</h1>
+      <p class="sub">Control your PC from your phone.</p>
+      <a id="signin" class="btn" href="/login?next=%2Fapp">Sign in</a>
+      <button id="connect" class="btn" type="button" hidden>Connect to my PC</button>
+      <p id="who" class="who" hidden></p>
+      <p id="err" class="err" role="alert" hidden></p>
+      <ol class="steps">
+        <li>Open Fonix on your PC and sign in with the same account.</li>
+        <li>Sign in here, then tap Connect.</li>
+        <li>Approve this phone on your PC.</li>
+      </ol>
+      <a class="back" href="/">Back to website</a>
+    </div>
+  </main>
+
+  <section id="remote" class="screen">
+    <header class="bar">
+      <div class="brand"><span class="dot" id="dot"></span><b>Fonix</b><small id="state">Connecting</small></div>
+      <button id="bye" class="icon" type="button" aria-label="Disconnect">Disconnect</button>
+    </header>
+    <div class="view" id="view">
+      <div class="hint" id="hint">Waiting for your PC&hellip;<br><small>Approve this phone on the PC.</small></div>
+      <img id="screen" alt="PC screen" hidden>
+    </div>
+    <div class="keys" id="keys"></div>
+    <form class="type" id="typeform" autocomplete="off">
+      <input id="text" type="text" placeholder="Type on the PC&hellip;" enterkeyhint="send" autocapitalize="off">
+      <button type="submit" class="btn sm">Send</button>
+    </form>
+  </section>
+  <div id="toast" class="toast" role="status"></div>
+  <script src="/app/app.js"></script>
+</body>
+</html>

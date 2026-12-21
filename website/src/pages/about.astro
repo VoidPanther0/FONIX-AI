@@ -1,0 +1,78 @@
+---
+import Layout from '../layouts/Layout.astro';
+---
+
+<Layout title="About — Fonix AI" description="Meet the founder and the vision behind Fonix AI — an AI character that lives inside your Windows PC.">
+  <main class="page">
+    <section class="page-hero">
+      <div class="container-main page-hero-inner">
+        <span class="section-label">The Founder</span>
+        <h1 class="section-title">Behind Fonix AI</h1>
+        <p class="section-copy hero-copy">Meet the founder, and the vision that brought it to life.</p>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container-main founder-grid">
+        <div class="founder-media">
+          <div class="shot-frame">
+            <img src="/stonic-demo-thumb.jpg" alt="The journey behind Fonix AI" width="1280" height="720" loading="lazy" />
+          </div>
+        </div>
+        <div>
+          <span class="section-label">Our Story</span>
+          <h2 class="section-title-md">Built to feel alive.</h2>
+          <p class="section-copy" style="margin:1.5rem 0;">Fonix AI started with a simple idea: your PC shouldn't feel like a tool you operate — it should feel like a place where an intelligent character lives with you.</p>
+          <p class="section-copy" style="margin:0 0 2rem;">Instead of building another productivity chatbot, Fonix was designed as an experience: a voice, a personality, a memory, and a cinematic presence that makes your desktop feel personal.</p>
+          <div class="founder-person">
+            <img src="/iu.png" alt="Sachin Dev — Founder of Fonix AI" width="72" height="72" loading="lazy" />
+            <div>
+              <div class="founder-name">Sachin Dev</div>
+              <div class="founder-role">Founder of Fonix AI</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container-main values-grid">
+        <div class="value glass-card">
+          <span class="section-label">Vision</span>
+          <h3>A sci-fi AI of your own</h3>
+          <p>Fonix is built to make the desktop feel cinematic, personal, and alive — the closest thing to having a sci-fi AI character inside your PC.</p>
+        </div>
+        <div class="value glass-card">
+          <span class="section-label">Experience</span>
+          <h3>Not just software</h3>
+          <p>Fonix isn't a command list or a business automation tool. It's a character you talk to, build a relationship with, and live alongside every day.</p>
+        </div>
+        <div class="value glass-card">
+          <span class="section-label">Control</span>
+          <h3>Your PC, your rules</h3>
+          <p>Fonix is designed for Windows users who want power with transparency — visible actions, clear controls, and privacy-minded design.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+</Layout>
+
+<style>
+  .page { padding-top: 7rem; }
+  .page-hero { padding: 4rem 0 2rem; }
+  .page-hero-inner { text-align: center; }
+  .hero-copy { max-width: 42rem; margin: 1.25rem auto 0; }
+  .section { padding: 4.5rem 0; }
+  .founder-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4rem; align-items: center; }
+  .shot-frame { border-radius: 1rem; overflow: hidden; border: 1px solid rgba(255,255,255,0.1); background: #0a0a12; }
+  .shot-frame img { width: 100%; height: auto; }
+  .founder-person { display: flex; align-items: center; gap: 1rem; }
+  .founder-person img { width: 72px; height: 72px; border-radius: 50%; object-fit: cover; border: 1px solid rgba(255,255,255,0.1); }
+  .founder-name { font-weight: 600; font-size: 1rem; }
+  .founder-role { color: #9ca3af; font-size: 0.9rem; margin-top: 0.15rem; }
+  .values-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
+  .value { padding: 1.75rem; border-radius: 1.25rem; }
+  .value h3 { margin: 0 0 0.75rem; font-size: 1.25rem; font-weight: 600; letter-spacing: -0.02em; }
+  .value p { margin: 0; color: #9ca3af; line-height: 1.7; font-size: 0.95rem; }
+  @media (max-width: 900px) { .founder-grid, .values-grid { grid-template-columns: 1fr; } }
+</style>

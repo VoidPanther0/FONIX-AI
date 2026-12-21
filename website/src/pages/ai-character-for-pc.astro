@@ -1,0 +1,29 @@
+---
+import InfoPage from '../components/InfoPage.astro';
+const blocks = [
+  { heading: 'Anatomy of a living AI', sub: 'Six things a real AI character must do.', cards: [
+    { title: 'It talks', text: 'Real voice conversations, with its own personality.' },
+    { title: 'It remembers', text: 'Your name, your plans, what matters to you.' },
+    { title: "It's yours", text: 'Assistant, mentor, best friend or custom. Name it.' },
+    { title: 'It notices', text: 'Aware of the moment, and sometimes speaks first.' },
+    { title: 'It performs', text: 'A full-desktop cinematic interface.' },
+    { title: 'It helps', text: 'Opens apps, plays songs, looks things up and finds files, by voice.' },
+  ] },
+  { heading: 'Say it. Watch it happen.', list: ['"Hey Fonix, I\'m back." It greets you by name.', '"Open YouTube and play synthwave radio." The browser opens and the music plays.', '"What\'s slowing my PC down right now?" It takes a quick look and answers aloud.'] },
+  { heading: 'Honest expectations', sub: 'Sci-fi movies vs. what you get today.', paragraphs: ['Voice conversations, personality, memory, a cinematic UI and everyday help are all here. Flying your starship is not. Five out of six: the starship is on you.'] },
+  { heading: 'Go deeper', cards: [
+    { title: 'Voice Control', text: 'Talk to your PC, and it talks back.', href: '/features/voice-control' },
+    { title: 'Everyday Help', text: 'Open apps, play music and look things up by asking.', href: '/features/desktop-automation' },
+    { title: 'Privacy & Control', text: 'What stays on your PC and what goes to the AI.', href: '/features/offline-private' },
+  ] },
+];
+const faqs = [
+  { q: 'Is this a real sci-fi AI?', a: 'It is a real, downloadable AI character. We do not claim movie-level intelligence.' },
+  { q: 'How is it different from Siri, Alexa or Copilot?', a: 'It is built to be felt, not invisible. Productivity tools are better for work.' },
+  { q: 'Does it run locally?', a: 'Partly. The AI runs through your own API keys, so internet is required.' },
+  { q: 'What does it cost?', a: 'Three plans: Monthly (30 days), Yearly (365 days) or Lifetime. Every plan has every feature and runs on your own API keys. See the pricing page for current prices.' },
+  { q: 'What are the system requirements?', a: 'Windows 10 or 11 (64-bit) and 8GB+ RAM on a normal mid-range PC. Windows only for now.' },
+];
+---
+
+<InfoPage title="AI Companion for PC: It Talks and Remembers You | Fonix AI" description="Fonix AI is an AI companion for Windows that talks, remembers you and has a cinematic sci-fi interface." h1="You've waited your whole life for this desktop." intro="An AI companion for Windows with its own voice, a memory of you and a cinematic sci-fi interface. No coding or setup." blocks={blocks} faqs={faqs} />

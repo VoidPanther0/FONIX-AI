@@ -1,0 +1,133 @@
+---
+import '../styles/global.css';
+import Nav from '../components/Nav.astro';
+import Footer from '../components/Footer.astro';
+
+interface Props {
+  title?: string;
+  description?: string;
+  noindex?: boolean;
+}
+
+const {
+  title = 'Fonix AI — The AI Character That Lives in Your PC',
+  description = 'Fonix AI is an AI character that lives inside your Windows PC. It talks with you, remembers you, and turns your desktop into a cinematic sci-fi world.',
+  noindex = false,
+} = Astro.props;
+
+const canonical = new URL(Astro.url.pathname, Astro.site ?? Astro.url.origin);
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content={description} />
+    <meta name="theme-color" content="#000000" />
+    <meta name="generator" content={Astro.generator} />
+    <meta name="robots" content={noindex ? 'noindex, nofollow' : 'index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1'} />
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="canonical" href={canonical} />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:image" content="/og-image.jpg" />
+    <meta property="og:site_name" content="Fonix AI" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content="/og-image.jpg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Geist:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+    <title>{title}</title>
+    <script is:inline>document.documentElement.classList.add('js');</script>
+  </head>
+  <body>
+    <div class="nebula" aria-hidden="true"></div>
+    <div class="sky" aria-hidden="true"></div>
+    <canvas class="galaxy" aria-hidden="true"></canvas>
+    <Nav />
+    <slot />
+    <Footer />
+    <script is:inline>
+      /* galaxy particle field: slow drift + scroll parallax + twinkle */
+      (function () {
+        var c = document.querySelector('canvas.galaxy'); if (!c) return;
+        var ctx = c.getContext('2d'); if (!ctx) return;
+        var dpr = Math.min(window.devicePixelRatio || 1, 2);
+        var W = 0, H = 0, parts = [], scrollY = window.scrollY || 0;
+        function rand(a, b) { return a + Math.random() * (b - a); }
+        function build() {
+          W = c.clientWidth; H = c.clientHeight;
+          c.width = W * dpr; c.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          var n = Math.max(70, Math.min(200, Math.round(W * H / 8000)));
+          parts = [];
+          for (var i = 0; i < n; i++) {
+            var big = Math.random() < 0.28;
+            parts.push({
+              x: Math.random() * W, y: Math.random() * H,
+              r: big ? rand(1.6, 3.0) : rand(0.6, 1.5),
+              a: rand(0.4, 1), tw: rand(0.004, 0.022), tp: Math.random() * 6.28,
+              vx: rand(-0.4, 0.4), vy: rand(-0.32, 0.14),
+              depth: big ? rand(0.35, 0.65) : rand(0.12, 0.3),
+              col: (function () { var r = Math.random(); return r < 0.45 ? '52,211,238' : (r < 0.82 ? '235,245,255' : '150,130,246'); })(),
+              big: big
+            });
+          }
+        }
+        var mx = 0, my = 0, tmx = 0, tmy = 0;
+        function draw() {
+          ctx.clearRect(0, 0, W, H);
+          for (var i = 0; i < parts.length; i++) {
+            var p = parts[i];
+            var px = p.x + mx * p.depth * 70;
+            var ty = (p.y - scrollY * p.depth + my * p.depth * 45) % H; if (ty < 0) ty += H;
+            var alpha = p.a * (0.55 + 0.45 * Math.sin(p.tp));
+            if (p.big) {
+              var g = ctx.createRadialGradient(px, ty, 0, px, ty, p.r * 5);
+              g.addColorStop(0, 'rgba(' + p.col + ',' + alpha + ')');
+              g.addColorStop(1, 'rgba(' + p.col + ',0)');
+              ctx.fillStyle = g; ctx.beginPath(); ctx.arc(px, ty, p.r * 5, 0, 6.2832); ctx.fill();
+            } else {
+              ctx.fillStyle = 'rgba(' + p.col + ',' + alpha + ')';
+              ctx.beginPath(); ctx.arc(px, ty, p.r, 0, 6.2832); ctx.fill();
+            }
+          }
+        }
+        function tick() {
+          mx += (tmx - mx) * 0.05; my += (tmy - my) * 0.05;
+          for (var i = 0; i < parts.length; i++) {
+            var p = parts[i]; p.x += p.vx; p.y += p.vy; p.tp += p.tw;
+            if (p.x < 0) p.x += W; if (p.x > W) p.x -= W; if (p.y < 0) p.y += H; if (p.y > H) p.y -= H;
+          }
+          draw(); requestAnimationFrame(tick);
+        }
+        window.addEventListener('scroll', function () { scrollY = window.scrollY || 0; }, { passive: true });
+        window.addEventListener('mousemove', function (e) { tmx = e.clientX / W - 0.5; tmy = e.clientY / H - 0.5; }, { passive: true });
+        window.addEventListener('resize', build);
+        build();
+        tick();
+      })();
+
+      (function () {
+        var items = document.querySelectorAll('[data-reveal], [data-reveal-group]');
+        if (!('IntersectionObserver' in window)) {
+          items.forEach(function (el) { el.classList.add('is-in'); });
+          return;
+        }
+        var io = new IntersectionObserver(function (entries) {
+          entries.forEach(function (e) {
+            if (e.isIntersecting) { e.target.classList.add('is-in'); io.unobserve(e.target); }
+          });
+        }, { threshold: 0.12, rootMargin: '0px 0px -8% 0px' });
+        items.forEach(function (el) { io.observe(el); });
+      })();
+    </script>
+  </body>
+</html>

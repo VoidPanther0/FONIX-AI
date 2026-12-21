@@ -1,0 +1,27 @@
+---
+import InfoPage from '../../components/InfoPage.astro';
+const blocks = [
+  { heading: 'What it does', cards: [
+    { title: 'Your files stay on your PC', text: 'Opened, found and moved locally. Only files you ask Fonix to read or attach are sent.' },
+    { title: 'The AI runs on your own keys', text: 'Requests go from your PC straight to your AI provider. Internet is required.' },
+    { title: 'Awareness and camera: your switch', text: 'On by default. A screenshot or photo goes to the AI when they look, and each can be turned off.' },
+    { title: 'Memory lives on your PC', text: 'View, edit, forget or pause it any time.' },
+    { title: 'Keys and Face Lock stay local', text: 'Your own keys go only to your provider, and the Face Lock face print never leaves your PC.' },
+    { title: 'Never sold, never used for training', text: 'No voice recordings are kept. See the Privacy Policy for details.' },
+  ] },
+  { heading: 'Up and running in minutes', steps: [
+    { title: 'Install and sign in', text: 'Use your purchase email. Signing out frees the device slot.' },
+    { title: 'Choose what it can see', text: 'The Awareness switch is in the title bar and the Camera switch is in Settings.' },
+    { title: 'Manage what it remembers', text: 'Use the Memory page, or email us to see or delete your data.' },
+  ] },
+];
+const faqs = [
+  { q: 'Is it local or offline?', a: 'No. Internet is required for the AI. App actions and files stay local.' },
+  { q: 'What goes to the AI provider?', a: 'What you say or type, a screenshot or webcam photo when Fonix looks, and file parts you ask it to read.' },
+  { q: 'Are my conversations recorded?', a: 'No voice recordings are kept by Fonix. Memory stays on your PC.' },
+  { q: 'Can I turn off the camera and Awareness?', a: 'Yes, each has its own switch.' },
+  { q: 'Do you sell data or train on it?', a: 'No, and providers may not train on it. Your provider\'s own terms apply.' },
+];
+---
+
+<InfoPage title="Fonix AI Privacy — What Stays on Your PC and What Goes to the AI" description="Clear answers on what Fonix AI keeps on your PC and what goes to the AI." h1="Clear about your data." intro="The AI runs on your own API keys. Your files, memory and Face Lock data stay on your PC. No voice recordings, not sold, not used for training." blocks={blocks} faqs={faqs} />

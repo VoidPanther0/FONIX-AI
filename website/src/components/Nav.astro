@@ -1,0 +1,157 @@
+---
+const pathname = Astro.url.pathname;
+const nav = [
+  { label: 'Home', href: '/' },
+  { label: 'About', href: '/about' },
+  { label: 'Pricing', href: '/pricing' },
+  { label: 'Download', href: '/download' },
+  { label: 'Phone App', href: '/app' },
+  { label: 'Blog', href: '/blog' },
+  { label: 'Guide', href: '/guide' },
+  { label: 'Contact', href: '/contact' },
+];
+const isActive = (href: string) => (href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(href + '/'));
+---
+
+<div class="nav-wrap">
+  <nav class="nav-pill" aria-label="Primary">
+    <a href="/" class="nav-brand" aria-label="Fonix AI home">
+      <img src="/logo.png" alt="Fonix AI logo" width="32" height="32" />
+      <span>Fonix AI</span>
+    </a>
+    <div class="nav-links" id="nav-links">
+      {nav.map((item) => (
+        <a href={item.href} aria-current={isActive(item.href) ? 'page' : undefined} class:list={{ active: isActive(item.href) }}>
+          {item.label}
+        </a>
+      ))}
+    </div>
+    <div class="nav-actions">
+      <a href="/login" class="nav-signin" id="nav-signin">Sign in</a>
+      <div class="nav-user" id="nav-user" hidden>
+        <button class="nav-user-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">
+          <img alt="" width="28" height="28" hidden referrerpolicy="no-referrer" /><span class="nav-ini" aria-hidden="true">?</span>
+          <span class="nav-user-name"></span>
+        </button>
+        <div class="nav-user-pop" role="menu">
+          <span class="nav-user-email"></span>
+          <a href="/account" role="menuitem">Account</a>
+          <a href="/admin" role="menuitem" class="nav-admin" hidden>Admin</a>
+          <button type="button" id="nav-signout" role="menuitem">Sign out</button>
+        </div>
+      </div>
+      <a href="/download" id="nav-cta" class="btn-pill btn-pill-primary nav-cta">Get Started <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>
+      <button class="nav-burger" id="nav-burger" aria-label="Open menu" aria-expanded="false" aria-controls="nav-links">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="18" y2="18"/></svg>
+      </button>
+    </div>
+  </nav>
+</div>
+
+<script>
+  // The pages are prerendered, so ask the Worker who is signed in. The answer is cached for the
+  // tab (sessionStorage) so later pages paint the right state at once; it is always re-checked.
+  type NavUser = { name: string | null; email: string; avatarUrl: string | null; isAdmin: boolean };
+  const signin = document.getElementById('nav-signin') as HTMLAnchorElement | null;
+  const cta = document.getElementById('nav-cta') as HTMLAnchorElement | null;
+  const menu = document.getElementById('nav-user') as HTMLElement | null;
+  const KEY = 'fonix-nav-user';
+
+  function render(u: NavUser | null) {
+    if (!signin || !cta || !menu) return;
+    signin.hidden = !!u;
+    menu.hidden = !u;
+    cta.firstChild!.textContent = u ? 'Open account ' : 'Get Started ';
+    cta.setAttribute('href', u ? '/account' : '/download');
+    if (!u) return;
+    const label = u.name || u.email.split('@')[0] || 'Account';
+    const btn = menu.querySelector('.nav-user-btn') as HTMLElement;
+    const img = btn.querySelector('img') as HTMLImageElement;
+    const ini = btn.querySelector('.nav-ini') as HTMLElement;
+    ini.textContent = (label[0] || '?').toUpperCase();
+    if (u.avatarUrl) {
+      img.referrerPolicy = 'no-referrer';
+      img.onerror = () => { img.hidden = true; ini.hidden = false; };
+      img.onload = () => { img.hidden = false; ini.hidden = true; };
+      img.src = u.avatarUrl;
+    } else {
+      img.hidden = true;
+      ini.hidden = false;
+    }
+    (btn.querySelector('.nav-user-name') as HTMLElement).textContent = label;
+    (menu.querySelector('.nav-user-email') as HTMLElement).textContent = u.email;
+    (menu.querySelector('.nav-admin') as HTMLElement).hidden = !u.isAdmin;
+  }
+
+  try { sessionStorage.removeItem(KEY); } catch { /* ignore: legacy cache from older builds */ }
+  const check = () => fetch('/api/auth/session?_=' + Date.now(), { credentials: 'same-origin', cache: 'no-store' })
+    .then((r) => r.json())
+    .then((d) => {
+      const u: NavUser | null = d && d.signedIn ? d.user : null;
+      render(u);
+    })
+    .catch(() => {});
+  check();
+  window.addEventListener('pageshow', (e) => { if ((e as PageTransitionEvent).persisted) check(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+
+  const ubtn = menu?.querySelector('.nav-user-btn') as HTMLButtonElement | null;
+  ubtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = menu!.classList.toggle('open');
+    ubtn.setAttribute('aria-expanded', String(open));
+  });
+  document.addEventListener('click', () => { menu?.classList.remove('open'); ubtn?.setAttribute('aria-expanded', 'false'); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') menu?.classList.remove('open'); });
+  document.getElementById('nav-signout')?.addEventListener('click', async () => {
+    try { await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }); } catch { /* ignore */ }
+    location.assign('/');
+  });
+
+  const burger = document.getElementById('nav-burger');
+  const links = document.getElementById('nav-links');
+  burger?.addEventListener('click', () => {
+    const open = burger.getAttribute('aria-expanded') === 'true';
+    burger.setAttribute('aria-expanded', String(!open));
+    links?.classList.toggle('open', !open);
+  });
+  links?.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => {
+    burger?.setAttribute('aria-expanded', 'false');
+    links.classList.remove('open');
+  }));
+</script>
+
+<style>
+  .nav-wrap { position: fixed; top: 0; left: 0; right: 0; z-index: 100; padding: 1rem; display: flex; justify-content: center; pointer-events: none; }
+  .nav-pill { pointer-events: auto; width: min(1080px, 100%); display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.65rem 0.75rem 0.65rem 1rem; border-radius: 999px; background: rgba(0,0,0,0.62); border: 1px solid rgba(255,255,255,0.1); backdrop-filter: blur(20px); }
+  .nav-brand { display: inline-flex; align-items: center; gap: 0.5rem; font-weight: 700; font-size: 0.85rem; letter-spacing: 0.02em; text-transform: uppercase; color: #fff; }
+  .nav-brand img { width: 32px; height: 32px; object-fit: contain; }
+  .nav-links { display: flex; align-items: center; gap: 1.35rem; }
+  .nav-links a { font-size: 13px; font-weight: 600; color: #9ca3af; transition: color .2s; }
+  .nav-links a:hover, .nav-links a.active { color: #fff; }
+  .nav-actions { display: flex; align-items: center; gap: 0.85rem; }
+  .nav-signin { font-size: 13px; font-weight: 600; color: #9ca3af; transition: color .2s; }
+  .nav-signin:hover { color: #fff; }
+  [hidden] { display: none !important; }
+  .nav-user { position: relative; }
+  .nav-user-btn { display: inline-flex; align-items: center; gap: .5rem; background: transparent; border: 0; color: #e5e7eb; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; padding: 0; }
+  .nav-user-btn img, .nav-ini { width: 28px; height: 28px; border-radius: 999px; object-fit: cover; }
+  .nav-ini { display: inline-flex; align-items: center; justify-content: center; background: rgba(34,211,238,.18); color: #22d3ee; font-size: 13px; }
+  .nav-user-name { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nav-user-pop { display: none; position: absolute; right: 0; top: calc(100% + .7rem); min-width: 13rem; flex-direction: column; padding: .5rem; background: rgba(10,10,10,.97); border: 1px solid rgba(255,255,255,.12); border-radius: 1rem; }
+  .nav-user.open .nav-user-pop { display: flex; }
+  .nav-user-pop > * { padding: .55rem .7rem; font-size: 13px; text-align: left; color: #d1d5db; background: none; border: 0; font-family: inherit; border-radius: .6rem; cursor: pointer; }
+  .nav-user-pop a:hover, .nav-user-pop button:hover { background: rgba(255,255,255,.07); color: #fff; }
+  .nav-user-pop .nav-user-email { color: #6b7280; font-size: 12px; cursor: default; overflow: hidden; text-overflow: ellipsis; }
+  .nav-cta { min-height: 42px; padding: 0.6rem 1.1rem; font-size: 13px; }
+  .nav-burger { display: none; width: 40px; height: 40px; border-radius: 999px; border: 0; background: transparent; color: #fff; align-items: center; justify-content: center; cursor: pointer; }
+  @media (max-width: 900px) {
+    .nav-burger { display: inline-flex; }
+    .nav-links { display: none; position: absolute; top: calc(100% + 0.6rem); left: 1rem; right: 1rem; flex-direction: column; align-items: stretch; gap: 0; padding: 0.75rem; background: rgba(10,10,10,0.96); border: 1px solid rgba(255,255,255,0.1); border-radius: 1.25rem; backdrop-filter: blur(20px); }
+    .nav-links.open { display: flex; }
+    .nav-links a { padding: 0.7rem 0.75rem; }
+    .nav-cta, .nav-signin, .nav-user-name { display: none; }
+    .nav-wrap { padding: 0.75rem; }
+    .nav-pill { position: relative; }
+  }
+</style>

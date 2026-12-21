@@ -1,0 +1,1 @@
+This folder contains the built output assets for the worker "fonix-ai-webside" generated at 2026-12-05T14:08:57.496Z.

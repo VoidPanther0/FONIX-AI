@@ -1,0 +1,45 @@
+---
+import InfoPage from '../components/InfoPage.astro';
+const blocks = [
+  { heading: 'At a glance', list: [
+    'Fonix is "experience first": not a work tool and not a replacement for ChatGPT or Claude.',
+    'Fonix is sold as three plans: Monthly (30 days), Yearly (365 days) and Lifetime.',
+    'You buy a license key and activate it on your Fonix account page. One key = one Google account = one device.',
+    'Monthly and Yearly keys run for exactly 30 or 365 days from activation. Lifetime does not expire.',
+    'Fonix runs on your own API keys; your AI provider bills you directly.',
+    'Payments are arranged directly with Fonix (for example bank transfer or JazzCash); we then send you the key.',
+    'A key is a final sale once activated.',
+    'The licence covers use, not source code, resale, rebranding or custom work.',
+    'Governed by the laws of Pakistan.',
+  ] },
+  { heading: '1. Agreement to these Terms', paragraphs: ['These Terms are a binding agreement between you and Fonix AI, a sole proprietorship run by Usman Ahmad ("Inventor Usman") from Pakistan. They cover the Windows desktop app, this website and support, and are read together with the Privacy Policy and Refund Policy. By buying, installing or using Fonix you accept them. If you act for an organisation, you confirm you have authority to bind it.'] },
+  { heading: '2. Eligibility', paragraphs: ['You must be 18 or older (or of the age of majority where you live).'] },
+  { heading: '3. Your licence and your plan', paragraphs: [
+    '3.1 Licence: personal, non-exclusive, non-transferable and revocable.',
+    '3.2 Keys: a license key is bound to one Google account and one device. If you change PC, contact support and the key can be reset.',
+    '3.3 Term: Monthly keys run for exactly 30 days and Yearly keys for exactly 365 days, counted from activation. They do not renew automatically. When a key expires the app stops working until you activate a new key. Nothing you created is deleted.',
+    '3.4 Lifetime: one payment, no expiry, for as long as Fonix is offered. Future generations may be sold separately.',
+    '3.5 Updates and support: updates while your key is active. Support is by email and WhatsApp on a best-efforts basis during reasonable hours.',
+    '3.6 Your own API keys are stored locally and sent only to your AI provider, who bills you directly. Fonix does not set limits on that usage and never sees it.',
+  ] },
+  { heading: '4. What your plan does not include', list: ['Source code', 'Resale, rebranding or redistribution', 'Custom development', 'More than one device per key'] },
+  { heading: '5. The AI service and fair use', paragraphs: ['Fonix uses AI models from third-party providers through your own API keys. Provider outages, pricing and policy changes can affect availability. Fair use means one person per key; sharing or reselling a key may lead to suspension.'] },
+  { heading: '6. The voice assistant', paragraphs: ['Voice runs through your own API keys. Sessions reconnect periodically and response time varies.'] },
+  { heading: '7. Nature of the product and intended use', paragraphs: ['Best for sci-fi experience lovers, tech enthusiasts, creators and learners; voice-driven personal PC use; fast everyday tasks; and anyone who wants voice, personality and memory.', 'Not designed for heavy or repetitive bulk operations, industrial or enterprise processing, unattended mission-critical automation, guaranteed accuracy or business results, macOS users (not supported), or replacing ChatGPT, Claude or work tools. Characters are virtual and are not professional advice.'] },
+  { heading: '8. Acceptable use', paragraphs: ['No unlawful use, infringement of IP or privacy, unauthorised access, malware, spam, or unlawful or abusive content. No copying, reverse-engineering, circumventing licensing, or sharing your licence. You are responsible for commands run on your computer, including deletions, so keep backups.'] },
+  { heading: '9. Existing customers', paragraphs: ['Earlier purchases keep their entitlements. A previous one-time licence is recognised as Lifetime.'] },
+  { heading: '10. Pricing, payment and taxes', paragraphs: ['Prices are shown in USD and PKR. Price changes never apply to a key you have already paid for. Fonix is the seller, verifies your payment and sends the key by email. Prices exclude bank, network and currency fees.'] },
+  { heading: '11. Refunds', paragraphs: ['A key is a final sale once activated. See the Refund Policy for details.'] },
+  { heading: '12. Intellectual property', paragraphs: ['Fonix owns the software, design, name and logo. You keep your own content. Feedback you give may be used freely.'] },
+  { heading: '13. Suspension and termination', paragraphs: ['You can stop any time by uninstalling. We may suspend access for a material breach, normally after contacting you.'] },
+  { heading: '14. Disclaimer of warranties', paragraphs: ['Fonix is provided "as is" and "as available", with no warranty of accuracy or outcome.'] },
+  { heading: '15. Limitation of liability', paragraphs: ['We exclude indirect and consequential loss. Our liability is capped at the amount you actually paid for the licence, with carve-outs for death or injury caused by negligence, fraud, and liability that cannot be excluded by law.'] },
+  { heading: '16. Indemnity', paragraphs: ['You indemnify Fonix for your breach of these Terms, misuse, unlawful acts and infringement of third-party rights.'] },
+  { heading: '17. Changes to the software and to these Terms', paragraphs: ['Features and Terms may change. Material changes update the Effective date and may be notified. Changes apply going forward, and continued use means acceptance.'] },
+  { heading: '18. Governing law and disputes', paragraphs: ['Pakistani law applies and Pakistani courts have exclusive jurisdiction, except for mandatory consumer rights elsewhere. Please contact us before starting formal proceedings.'] },
+  { heading: '19. General provisions', paragraphs: ['These Terms, with the Privacy and Refund policies, are the entire agreement. Severability, no waiver, no assignment without consent (except merger or sale), and force majeure apply. The English version prevails.'] },
+  { heading: '20. How to contact us', paragraphs: ['Usman Ahmad, Punjab, Multan Road, Vehari, Pakistan. Email sachinsap20@gmail.com for licensing and partnerships, or use WhatsApp for installation and activation help.'] },
+];
+---
+
+<InfoPage title="Terms & Conditions — Fonix AI" description="Terms and conditions for using Fonix AI, the Monthly, Yearly and Lifetime plans." h1="Terms & Conditions" meta="Effective 28 July 2026 · Last updated 30 November 2026" blocks={blocks} legal={true} cta={false} />

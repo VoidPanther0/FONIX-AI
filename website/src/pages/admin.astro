@@ -1,0 +1,32 @@
+---
+import Layout from '../layouts/Layout.astro';
+import '../styles/app.css';
+---
+
+<Layout title="Admin — Fonix" description="Fonix admin panel." noindex>
+  <main class="app-page">
+    <div class="container-main adm adm-wide">
+      <div class="adm-head">
+        <div>
+          <span class="section-label" style="margin:0 0 .3rem;">Admin</span>
+          <h1>Fonix control panel</h1>
+        </div>
+        <div class="row-actions">
+          <span class="small muted" id="adm-who" style="align-self:center;"></span>
+          <a class="btn btn-ghost btn-sm" href="/account">Account</a>
+          <button class="btn btn-danger btn-sm" id="adm-signout" type="button">Sign out</button>
+        </div>
+      </div>
+      <p class="msg msg-err" id="adm-err" role="alert"></p>
+      <p class="msg msg-ok" id="adm-ok" role="status"></p>
+      <div class="adm-shell">
+        <nav class="adm-nav" id="adm-tabs" aria-label="Admin sections"></nav>
+        <div class="adm-main" id="adm-panel"></div>
+      </div>
+    </div>
+  </main>
+</Layout>
+
+<script>
+  import '../scripts/admin.ts';
+</script>

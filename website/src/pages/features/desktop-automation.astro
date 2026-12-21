@@ -1,0 +1,27 @@
+---
+import InfoPage from '../../components/InfoPage.astro';
+const blocks = [
+  { heading: 'What it does', cards: [
+    { title: 'Apps on request', text: '"Open Spotify", "close all Chrome windows", "launch Steam".' },
+    { title: 'Music, videos and answers', text: 'Play a song or a YouTube video, or look something up.' },
+    { title: 'Folders and files', text: 'Create or find folders with single asks, not mass reorganising.' },
+    { title: 'How is my PC doing?', text: 'Battery, RAM, storage, and what is slowing things down, spoken aloud.' },
+    { title: 'Checks before anything risky', text: 'Risky steps wait for your OK, and you can stop it at any time.' },
+    { title: 'Honest about its limits', text: 'Not for hundreds of files, business workflows or multi-hour work.' },
+  ] },
+  { heading: 'Up and running in minutes', steps: [
+    { title: 'Just ask', text: 'For example: "Open YouTube and play some lo-fi."' },
+    { title: 'Watch it happen', text: 'It narrates each step on screen, and risky steps wait for your OK.' },
+    { title: 'Carry on talking', text: 'No dashboards to learn.' },
+  ] },
+];
+const faqs = [
+  { q: 'What can it do?', a: 'Open and close apps, play music or YouTube, look things up, create or find folders, check battery, RAM and storage, and send a quick WhatsApp message.' },
+  { q: 'Is it a desktop automation tool?', a: 'No. It is an experience first. Use dedicated tools for bulk, scheduled or unattended work.' },
+  { q: 'Can I use it for work or business?', a: 'It is not designed for that. ChatGPT or Claude are better, and many owners use both.' },
+  { q: 'Is it safe?', a: 'It runs with normal user permissions, checks before risky steps and can be stopped any time.' },
+  { q: 'Does it work with any Windows app?', a: 'It can open, close and switch between any installed app, and do simple in-app tasks.' },
+];
+---
+
+<InfoPage title="AI That Helps Around Your PC — Everyday Help by Voice | Fonix AI" description="Open apps, play music, find files and check your PC by voice with Fonix AI." h1="Everyday help, just by asking." intro="A character first, with everyday help on your PC: open apps, play songs, look things up and find files." blocks={blocks} faqs={faqs} />

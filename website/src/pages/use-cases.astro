@@ -1,0 +1,14 @@
+---
+import InfoPage from '../components/InfoPage.astro';
+const blocks = [
+  { cards: [
+    { title: 'For Gamers', text: 'Talks between matches, launches games and music by voice, and makes your setup stand out.' },
+    { title: 'For Creators', text: 'Talk ideas through, hand off small tasks by voice, and capture cinematic B-roll.' },
+    { title: 'For Developers', text: 'Not another dev tool. It talks, remembers you and handles small PC tasks by voice.' },
+    { title: 'For Streamers', text: 'An on-screen character that talks back, gives chat something to clip, and launches games or music without dead air.' },
+  ] },
+  { heading: 'Whatever you do, do it from 2070.', paragraphs: ['All use cases run on the same plan. Nothing is locked to a higher tier.'] },
+];
+---
+
+<InfoPage title="Fonix AI Use Cases — Gamers, Creators, Developers, Streamers" description="One AI character for gamers, creators, developers and streamers." h1="One AI. Four kinds of legend." intro="It fits any desk: battlestation, studio, dev setup or broadcast. Same character, same sci-fi world." blocks={blocks} />

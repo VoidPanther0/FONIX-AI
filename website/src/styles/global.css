@@ -1,0 +1,82 @@
+@import "./official.css";
+
+html { scroll-behavior: smooth; background: #000; }
+body { margin: 0; background: #000; color: #fff; overflow-x: hidden; }
+img { max-width: 100%; height: auto; }
+a { color: inherit; text-decoration: none; }
+
+/* ---------- shared layout + typography (were missing, so pages rendered unstyled) ---------- */
+.container-main { width: 100%; max-width: 1120px; margin-inline: auto; padding-inline: 1.5rem; }
+.section-label { display: inline-block; font-size: 12px; font-weight: 600; letter-spacing: 0.2em; text-transform: uppercase; color: #22d3ee; margin: 0 0 1rem; }
+.section-title { font-size: clamp(2.2rem, 5vw, 3.25rem); line-height: 1.08; letter-spacing: -0.03em; font-weight: 600; margin: 0; }
+.section-title-md { font-size: clamp(1.9rem, 3.6vw, 2.6rem); line-height: 1.12; letter-spacing: -0.03em; font-weight: 600; margin: 0; }
+.section-copy { font-size: clamp(1rem, 1.6vw, 1.12rem); line-height: 1.7; color: #a1a1a6; margin: 0; }
+
+/* ---------- starfield (behind everything) ---------- */
+.sky { position: fixed; inset: 0; z-index: 0; pointer-events: none; background-repeat: repeat;
+  background-image:
+    radial-gradient(1.2px 1.2px at 40px 60px, rgba(255,255,255,0.55), transparent 100%),
+    radial-gradient(1px 1px at 130px 200px, rgba(255,255,255,0.32), transparent 100%),
+    radial-gradient(1.5px 1.5px at 220px 120px, rgba(170,230,255,0.4), transparent 100%);
+  background-size: 250px 250px, 350px 350px, 470px 470px; }
+.sky::after { content: ''; position: absolute; inset: 0; background-repeat: repeat;
+  background-image:
+    radial-gradient(1px 1px at 90px 150px, rgba(255,255,255,0.7), transparent 100%),
+    radial-gradient(1.4px 1.4px at 300px 80px, rgba(255,255,255,0.55), transparent 100%);
+  background-size: 300px 300px, 520px 520px; animation: su-twinkle 4.5s ease-in-out infinite; }
+
+/* ---------- galaxy particle canvas (drifting glow particles + scroll parallax) ---------- */
+.galaxy { position: fixed; inset: 0; z-index: 0; width: 100%; height: 100%; pointer-events: none; }
+
+/* ---------- scroll reveal (gated on .js so content is visible if JS fails) ---------- */
+.js [data-reveal] { opacity: 0; transform: translateY(26px); transition: opacity 0.7s cubic-bezier(0.16,1,0.3,1), transform 0.7s cubic-bezier(0.16,1,0.3,1); will-change: opacity, transform; }
+.js [data-reveal].is-in { opacity: 1; transform: none; }
+.js [data-reveal-group] > * { opacity: 0; transform: translateY(26px); transition: opacity 0.6s cubic-bezier(0.16,1,0.3,1), transform 0.6s cubic-bezier(0.16,1,0.3,1); }
+.js [data-reveal-group].is-in > * { opacity: 1; transform: none; }
+.js [data-reveal-group].is-in > *:nth-child(1) { transition-delay: 0.04s; }
+.js [data-reveal-group].is-in > *:nth-child(2) { transition-delay: 0.12s; }
+.js [data-reveal-group].is-in > *:nth-child(3) { transition-delay: 0.2s; }
+.js [data-reveal-group].is-in > *:nth-child(4) { transition-delay: 0.28s; }
+.js [data-reveal-group].is-in > *:nth-child(5) { transition-delay: 0.36s; }
+.js [data-reveal-group].is-in > *:nth-child(6) { transition-delay: 0.44s; }
+.js [data-reveal-group].is-in > *:nth-child(7) { transition-delay: 0.52s; }
+.js [data-reveal-group].is-in > *:nth-child(8) { transition-delay: 0.6s; }
+
+/* ---------- hero entrance + living character ---------- */
+.js .hero-copy > * { animation: su-up 0.8s cubic-bezier(0.16,1,0.3,1) both; }
+.js .hero-title { animation-delay: 0.05s; }
+.js .hero-sub { animation-delay: 0.2s; }
+.js .hero-actions { animation-delay: 0.34s; }
+.js .hero-note { animation-delay: 0.46s; }
+.js .hero-visual { animation: su-fade 1.2s ease both 0.2s; }
+.hero-her { animation: su-float 7s ease-in-out infinite; }
+.hero-visual-glow { animation: su-pulse 5s ease-in-out infinite; }
+
+/* ---------- hover + living accents ---------- */
+.meet-card, .testimonial-card, .price-card { transition: transform 0.3s ease, border-color 0.3s ease, background 0.3s ease; }
+.meet-card:hover, .testimonial-card:hover { transform: translateY(-4px); border-color: rgba(34,211,238,0.3); }
+.price-card:hover { transform: translateY(-3px); }
+.kbd-hot, .ptt-dot { animation: su-glow 2.1s ease-in-out infinite; }
+
+/* ---------- galaxy / nebula glow (page-wide, slow drift) ---------- */
+.nebula { position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background:
+    radial-gradient(55% 45% at 50% -5%, rgba(120,150,190,0.20), transparent 70%),
+    radial-gradient(45% 42% at 80% 25%, rgba(34,211,238,0.14), transparent 72%),
+    radial-gradient(50% 48% at 15% 72%, rgba(99,91,180,0.12), transparent 72%),
+    radial-gradient(45% 45% at 62% 108%, rgba(34,211,238,0.07), transparent 72%);
+  animation: su-drift 26s ease-in-out infinite alternate; }
+
+/* ---------- extra polish ---------- */
+.hero-accent { background-size: 200% auto; animation: su-shimmer 7s linear infinite; }
+.meet-shot-glow, .hero-visual-glow { animation: su-pulse 6s ease-in-out infinite; }
+
+
+@keyframes su-up { from { opacity: 0; transform: translateY(24px); } to { opacity: 1; transform: none; } }
+@keyframes su-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes su-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-14px); } }
+@keyframes su-pulse { 0%, 100% { opacity: 0.55; transform: scale(1); } 50% { opacity: 1; transform: scale(1.06); } }
+@keyframes su-twinkle { 0%, 100% { opacity: 0.3; } 50% { opacity: 0.95; } }
+@keyframes su-glow { 0%, 100% { box-shadow: 0 0 10px rgba(34,211,238,0.3); } 50% { box-shadow: 0 0 20px rgba(34,211,238,0.6); } }
+@keyframes su-drift { 0% { transform: translate3d(0,0,0) scale(1); } 100% { transform: translate3d(0,-2.5%,0) scale(1.07); } }
+@keyframes su-shimmer { to { background-position: 200% center; } }

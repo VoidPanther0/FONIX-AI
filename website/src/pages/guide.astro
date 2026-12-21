@@ -1,0 +1,65 @@
+---
+import Layout from '../layouts/Layout.astro';
+
+const steps = [
+  { num: '01', title: 'Download and install', text: 'Download Fonix AI for Windows 10 or 11, install it, and sign in with Google.' },
+  { num: '02', title: 'Choose your character', text: 'Pick who Fonix is for you — an assistant, mentor, best friend, or your own custom character.' },
+  { num: '03', title: 'Activate your key and set up voice', text: 'Buy a Monthly, Yearly or Lifetime key and activate it on your account page (one key = one Google account = one device). Then add your own API keys, your microphone and your push-to-talk key.' },
+  { num: '04', title: 'Start talking', text: 'Hit Start AI, say something, and let Fonix remember you, help around your PC, and keep you company.' },
+];
+---
+
+<Layout title="Guide — Fonix AI" description="Get started with Fonix AI. Download, set up your character, and start talking.">
+  <main class="page">
+    <section class="page-hero">
+      <div class="container-main page-hero-inner">
+        <span class="section-label">Guide</span>
+        <h1 class="section-title">Get started with Fonix</h1>
+        <p class="section-copy hero-copy">Everything you need to set up Fonix AI and start talking to your desktop character.</p>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container-main steps">
+        {steps.map((step) => (
+          <div class="step glass-card">
+            <div class="step-num">{step.num}</div>
+            <h2>{step.title}</h2>
+            <p>{step.text}</p>
+          </div>
+        ))}
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container-main help-card glass-card">
+        <div>
+          <span class="section-label">Need help?</span>
+          <h2 class="section-title-md">We're here for you.</h2>
+          <p class="section-copy" style="margin-top:1rem;max-width:38rem;">Lifetime and every plan include WhatsApp support and our VIP WhatsApp community. You can also reach us by email.</p>
+        </div>
+        <div class="help-actions">
+          <a href="/contact" class="btn-pill btn-pill-primary">Contact support</a>
+          <a href="/guide" class="btn-pill btn-pill-ghost">Full guide</a>
+        </div>
+      </div>
+    </section>
+  </main>
+</Layout>
+
+<style>
+  .page { padding-top: 7rem; }
+  .page-hero { padding: 4rem 0 2rem; }
+  .page-hero-inner { text-align: center; }
+  .hero-copy { max-width: 42rem; margin: 1.25rem auto 0; }
+  .section { padding: 4.5rem 0; }
+  .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1rem; }
+  .step { padding: 1.5rem; border-radius: 1.25rem; }
+  .step-num { font-size: 0.8rem; font-weight: 700; color: #22d3ee; letter-spacing: 0.08em; margin-bottom: 1rem; }
+  .step h2 { font-size: 1.1rem; margin: 0 0 0.65rem; font-weight: 600; letter-spacing: -0.02em; }
+  .step p { margin: 0; color: #9ca3af; line-height: 1.7; font-size: 0.92rem; }
+  .help-card { padding: 2rem; border-radius: 1.5rem; display: flex; align-items: center; justify-content: space-between; gap: 2rem; }
+  .help-actions { display: flex; gap: 0.75rem; flex-wrap: wrap; flex-shrink: 0; }
+  @media (max-width: 1024px) { .steps { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 760px) { .steps { grid-template-columns: 1fr; } .help-card { flex-direction: column; align-items: flex-start; } }
+</style>
