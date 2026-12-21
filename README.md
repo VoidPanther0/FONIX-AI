@@ -19,7 +19,7 @@ Tauri 2 window plus one IPC dispatcher: the renderer keeps calling
 
 ## Build
 
-- Host: `cd src-tauri && cargo build` (edition 2024)
+- Host: `cargo build` from the repo root (workspace) or inside `src-tauri/` (edition 2024)
 - Frontend: `cd FonixAI/GUI && npm install && npm run build`
 - Tauri on Windows needs the MSVC C++ Build Tools and Windows SDK.
 

@@ -1,0 +1,7 @@
+# Workspace root. The real crate lives in src-tauri/ (Tauri layout).
+# This file exists so IDE Cargo projects attached at the repo root
+# (RustRover) resolve instead of failing on a missing MANIFEST path.
+
+[workspace]
+members = ["src-tauri"]
+resolver = "3"
