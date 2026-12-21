@@ -25,7 +25,6 @@ Native Rust desktop onboarding screen: egui/eframe UI, rodio audio, sysinfo.
 - Renderer IPC: `window.electronAPI.invoke(channel, ...args)` → Tauri command `ipc` → `dispatch()` in `src/main.rs`.
 - `FonixAI/GUI/public/electron-shim.js` maps the old Electron preload API onto Tauri + browser APIs. Copy it to `FonixAI/GUI/dist/` after editing (or rebuild the UI).
 - `FonixAI/GUI/` is the Vite/React frontend copied from the Electron project. Rebuild with `npm run build` inside `FonixAI/GUI/` after `npm install`.
-- Old hosts kept as reference: `backup/egui-main.rs` (native egui), `backup/web-host-main-v2.rs` (HTTP server + Edge window).
 - Deps: `tauri 2`, `tauri-build 2`, `serde`, `serde_json`, `sysinfo 0.40.5`.
 - Tauri officially needs the MSVC C++ Build Tools + Windows SDK. This machine has them missing; GNU build is unverified.
 
