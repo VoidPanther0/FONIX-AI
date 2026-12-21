@@ -1,0 +1,3 @@
+node_modules
+# dist is intentionally committed: the Rust host embeds ui/dist at compile time.
+

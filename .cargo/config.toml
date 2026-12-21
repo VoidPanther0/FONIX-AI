@@ -1,0 +1,5 @@
+# The project path contains a space ("RUST PROJECTS"), which breaks windres on the
+# GNU toolchain. Put build artifacts in a space-free directory instead.
+# shortcut: machine-specific absolute path, change it if the project moves.
+[build]
+target-dir = "D:/fonix-target"

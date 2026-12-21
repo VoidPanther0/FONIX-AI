@@ -1,0 +1,21 @@
+// Mirrors FONIX-GEN1/Fonix/main/ipc/.
+
+pub mod app_handlers;
+pub mod awareness_handlers;
+pub mod computer_handlers;
+pub mod facelock_handlers;
+pub mod file_memory_handlers;
+pub mod index;
+pub mod memory_handlers;
+pub mod neon_handlers;
+pub mod onboarding_handlers;
+pub mod routine_handlers;
+pub mod skills_handlers;
+pub mod subagent_handlers;
+pub mod system_handlers;
+pub mod tutorial_handlers;
+pub mod visual_memory_handlers;
+pub mod voice_beta_handlers;
+pub mod weather_handlers;
+pub mod whatsapp_handlers;
+pub mod world_feed_handlers;
