@@ -21,7 +21,7 @@ Native Rust desktop onboarding screen: egui/eframe UI, rodio audio, sysinfo.
 ## Project facts
 
 - `edition = "2024"`, single binary in `src/main.rs`.
-- Tauri 2 desktop app: `tauri.conf.json` at repo root, frameless window (`decorations: false`), frontend from `FonixAI/GUI/dist`, config `app.withGlobalTauri: true`.
+- Tauri 2 desktop app: crate in `src-tauri/` (`Cargo.toml`, `build.rs`, `tauri.conf.json`), frameless window (`decorations: false`), frontend from `FonixAI/GUI/dist`, config `app.withGlobalTauri: true`. Build with `cargo build` inside `src-tauri/`.
 - Renderer IPC: `window.electronAPI.invoke(channel, ...args)` → Tauri command `ipc` → `dispatch()` in `src/main.rs`.
 - `FonixAI/GUI/public/electron-shim.js` maps the old Electron preload API onto Tauri + browser APIs. Copy it to `FonixAI/GUI/dist/` after editing (or rebuild the UI).
 - `FonixAI/GUI/` is the Vite/React frontend copied from the Electron project. Rebuild with `npm run build` inside `FonixAI/GUI/` after `npm install`.

@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "com.fonix.ai",
   "build": {
-    "frontendDist": "FonixAI/GUI/dist"
+    "frontendDist": "../FonixAI/GUI/dist"
   },
   "app": {
     "withGlobalTauri": true,

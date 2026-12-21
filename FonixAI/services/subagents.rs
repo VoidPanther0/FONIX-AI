@@ -787,7 +787,7 @@ impl SubagentManager {
 
     fn push_message(&mut self, run_id: &str, text: &str) {
         let at = self.now();
-        let mut update = |run: &mut Value| {
+        let update = |run: &mut Value| {
             if let Some(messages) = run.get_mut("messages").and_then(Value::as_array_mut) {
                 messages.push(json!({ "at": at, "text": text }));
             }

@@ -13,12 +13,13 @@ Tauri 2 window plus one IPC dispatcher: the renderer keeps calling
   - `pwa/` - phone PWA files
   - `config/` - update signing key
   - `GUI/` - Vite/React frontend (formerly `ui/`); `GUI/dist/` is the built renderer
-- `assets/`, `icons/`, `capabilities/` - resources
+- `assets/` - fonts and audio
 - `backup/` - older host implementations kept for reference
+- `src-tauri/` - the Tauri crate: `Cargo.toml`, `build.rs`, `tauri.conf.json`, `capabilities/`, `icons/`, `.cargo/`
 
 ## Build
 
-- Host: `cargo build` (edition 2024)
+- Host: `cd src-tauri && cargo build` (edition 2024)
 - Frontend: `cd FonixAI/GUI && npm install && npm run build`
 - Tauri on Windows needs the MSVC C++ Build Tools and Windows SDK.
 

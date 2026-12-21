@@ -218,7 +218,7 @@ fn strip_latin_diacritic(c: char) -> Option<char> {
         'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
         'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
         'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ō' | 'ŏ' | 'ő' | 'ő' => 'o',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ō' | 'ŏ' | 'ő' | 'ơ' => 'o',
         'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
         'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
         'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
@@ -785,13 +785,13 @@ pub fn stopwords() -> &'static HashSet<String> {
 
 fn is_arabic_letter(c: char) -> bool {
     let n = c as u32;
-    ((0x0620..=0x064a).contains(&n)
+    (0x0620..=0x064a).contains(&n)
         || (0x066e..=0x06d5).contains(&n) && n != 0x0670 && n != 0x06d4
         || (0x06ee..=0x06ef).contains(&n)
         || (0x06fa..=0x06ff).contains(&n)
         || (0x0750..=0x077f).contains(&n)
         || (0xfb50..=0xfdff).contains(&n)
-        || (0xfe70..=0xfefc).contains(&n))
+        || (0xfe70..=0xfefc).contains(&n)
 }
 
 fn is_devanagari_letter(c: char) -> bool {

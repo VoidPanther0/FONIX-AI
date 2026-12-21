@@ -10,7 +10,7 @@
 // This is a hand-written scanner covering the same shapes; some of the finer
 // sentence-level guards around passwords and weak OTP keywords are simpler.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 pub const KINDS: [&str; 9] = [
     "card", "cvv", "otp", "password", "api_key", "private_key", "cnic", "iban", "bank_account",

@@ -296,7 +296,7 @@ mod os_random {
     #[cfg(windows)]
     #[link(name = "bcrypt")]
     unsafe extern "system" {
-        fn BCryptGenRandom(algorithm: isize, buffer: *mut u8, length: u32, flags: u32) -> i32;
+        fn BCryptGenRandom(algorithm: usize, buffer: *mut u8, length: u32, flags: u32) -> i32;
     }
 
     #[cfg(windows)]
