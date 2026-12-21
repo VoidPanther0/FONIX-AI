@@ -40,6 +40,9 @@
     }
     if (channel === "open-external-link") {
       const url = String(args[0] ?? "");
+      // A Tauri webview blocks window.open, so the Rust host opens the link
+      // with the system browser (same channel, handled in FonixAI/main.rs).
+      if (url && tauriInvoke) return tauriInvoke("ipc", { channel: "open-external-link", args: [url] });
       if (url) window.open(url, "_blank", "noopener");
       return Promise.resolve(null);
     }

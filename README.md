@@ -27,3 +27,9 @@ The file structure mirrors the desktop project completely. Modules whose JS
 depended on Electron, SQLite, HTTP, crypto or native addons report
 `unavailable` honestly instead of faking success; each file header states what
 is ported and what is not.
+
+## Known issues
+
+- `asset not found: index.html C:\Users\sachi\Desktop\FONIX-GEN1` - printed by the old Electron app, not the Rust host. The `fonix://` protocol is still registered to the Electron build (`HKCU\Software\Classes\fonix`), so auth deep links open it. The Rust host was run directly and does not produce this error.
+- Google sign-in: the Rust host builds the PKCE login URL (`auth-start-callback-server`) and opens the browser, but the `fonix://auth` callback is not received yet, so the ticket exchange cannot finish.
+- `dead_code` warnings are expected: every service module is compiled, but not all are dispatched from `main.rs` yet.
