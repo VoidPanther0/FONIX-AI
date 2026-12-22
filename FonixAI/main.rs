@@ -54,6 +54,20 @@ fn main() {
     let _ = app_main::bootstrap::stonic_bootstrap::ensure_stonic_directories();
 
     let app = tauri::Builder::default()
+        // Electron granted media and notifications without asking; WebView2
+        // shows a prompt for each. Grant the same kinds, keep the rest default.
+        .on_permission_request(|_webview, kind| {
+            use tauri::webview::{PermissionKind, PermissionResponse};
+            match kind {
+                PermissionKind::Microphone
+                | PermissionKind::Camera
+                | PermissionKind::Notifications
+                | PermissionKind::ClipboardRead
+                | PermissionKind::Autoplay
+                | PermissionKind::Geolocation => PermissionResponse::Allow,
+                _ => PermissionResponse::Default,
+            }
+        })
         // main.js registerMediaProtocol: stonic-media:// serves videos.
         .register_uri_scheme_protocol(services::static_server::MEDIA_SCHEME, |ctx, request| {
             media_protocol_response(ctx.app_handle(), &request)
