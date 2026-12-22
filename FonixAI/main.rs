@@ -414,34 +414,43 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
         }
 
         // ── generic local stores (settings and similar channels) ────────────
+        // save-<x>, load-<x>, get-<x> and set-<x> share one key: <x>. The old
+        // host stored each under its full channel name, so reads fall back to it.
         other if other.starts_with("save-") => {
-            kv_write(other, args.first().cloned().unwrap_or(Value::Null));
+            kv_write(&other["save-".len()..], args.first().cloned().unwrap_or(Value::Null));
             json!(true)
         }
-        other if other.starts_with("load-") => kv_read(other).unwrap_or_else(|| {
-            if matches!(
-                other,
-                "load-chats"
-                    | "load-contacts"
-                    | "load-history"
-                    | "load-imported-folders"
-                    | "load-memories"
-                    | "load-notes"
-                    | "load-tasks"
-            ) {
-                json!([])
-            } else {
-                Value::Null
-            }
-        }),
+        other if other.starts_with("load-") => {
+            let base = &other["load-".len()..];
+            kv_read(base).or_else(|| kv_read(other)).unwrap_or_else(|| {
+                if matches!(
+                    other,
+                    "load-chats"
+                        | "load-contacts"
+                        | "load-history"
+                        | "load-imported-folders"
+                        | "load-memories"
+                        | "load-notes"
+                        | "load-tasks"
+                ) {
+                    json!([])
+                } else {
+                    Value::Null
+                }
+            })
+        }
         other if other.starts_with("get-") && other.ends_with("-token") => {
-            kv_read(other).unwrap_or(json!(""))
+            let base = &other["get-".len()..];
+            kv_read(base).or_else(|| kv_read(other)).unwrap_or(json!(""))
         }
         other if other.starts_with("set-") => {
-            kv_write(other, args.first().cloned().unwrap_or(Value::Null));
+            kv_write(&other["set-".len()..], args.first().cloned().unwrap_or(Value::Null));
             json!({ "ok": true })
         }
-        other if other.starts_with("get-") => kv_read(other).unwrap_or(Value::Null),
+        other if other.starts_with("get-") => {
+            let base = &other["get-".len()..];
+            kv_read(base).or_else(|| kv_read(other)).unwrap_or(Value::Null)
+        }
 
         // ── remote control (services/remote_control.rs) ─────────────────────
         "remote-control-start" | "remote-control-stop" | "remote-control-status" => {
