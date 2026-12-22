@@ -28,8 +28,10 @@ The host is Tauri-only: `src-tauri/` builds `FonixAI/main.rs` as the single
 binary, and the renderer talks to `dispatch()`. Wired now: the core IPC set,
 push-to-talk (native hotkey plus gesture), wake word (Rust service and the
 Python listener in `resources/wake_word_bg.py`), the voice runtime and
-voice-beta manager, the subagent manager, and the `fonix://auth` deep-link
-callback that completes Google sign-in.
+voice-beta manager, the subagent manager, the SQLite-backed memory subsystem
+(`rusqlite`), visual memory, file memory, routines, computer control, world
+feed, neon, awareness, facelock envelopes, MCP registry, and the
+`fonix://auth` deep-link callback that completes Google sign-in.
 
 Modules whose JS depended on Electron, SQLite, HTTP, crypto or native addons
 report `unavailable` honestly instead of faking success; each file header
