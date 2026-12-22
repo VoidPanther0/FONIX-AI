@@ -211,18 +211,17 @@ pub fn media_url_to_path(url: &str, media_dir: &Path) -> Result<PathBuf, u16> {
 /// builder in this host, not to a service module.
 pub fn register_media_scheme() -> Result<(), String> {
     Err(format!(
-        "Electron protocol registration is not available in this host; register the {} scheme with the Tauri builder",
+        "The {} scheme is registered with the Tauri builder in this host",
         MEDIA_SCHEME
     ))
 }
 
-/// Electron `protocol.handle`: same reason as register_media_scheme.
+/// Tauri registers media protocol handlers on the builder.
 pub fn register_media_protocol(_media_dir: &Path) -> Result<(), String> {
-    Err("Electron protocol handlers are not available in this host; use the Tauri protocol API"
-        .to_string())
+    Err("Media protocol handlers are registered through the Tauri builder".to_string())
 }
 
-fn mime_type(file: &Path) -> &'static str {
+pub fn mime_type(file: &Path) -> &'static str {
     let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "html" => "text/html",

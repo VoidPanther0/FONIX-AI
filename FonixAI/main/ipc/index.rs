@@ -11,8 +11,8 @@ use super::{
     weather_handlers, whatsapp_handlers, world_feed_handlers,
 };
 
-pub fn dispatch(channel: &str) -> Option<Value> {
-    app_handlers::handle(channel)
+pub fn dispatch(channel: &str, args: &[Value]) -> Option<Value> {
+    app_handlers::handle(channel, args)
         .or_else(|| system_handlers::handle(channel))
         .or_else(|| memory_handlers::handle(channel))
         .or_else(|| file_memory_handlers::handle(channel))

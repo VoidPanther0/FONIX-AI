@@ -2,54 +2,148 @@
 // The Electron main process is being ported here channel by channel.
 // Ported so far: window controls, paths, local key-value stores, system info,
 // processes, clipboard, file read/search, folder/file pickers, image save,
-// external links, vault and http-fetch.
+// external links, vault and http-fetch, plus the main-process lifecycle
+// (single instance, close-to-background, quit, quiet launch, local API server,
+// stonic-media protocol, startup and auto-update settings).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use serde_json::{json, Value};
-use tauri::WebviewWindow;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewWindow, WindowEvent};
 
 // Directory mirrors FONIX-GEN1/Fonix/main/. A Rust module cannot be named
 // `main` (the crate root file is main.rs), so it is wired with an explicit path.
 #[path = "main/mod.rs"]
-mod electron_main;
+mod app_main;
 mod services;
 
 fn main() {
+    let argv: Vec<String> = std::env::args().collect();
+    let startup_link = app_main::ipc::app_handlers::find_deep_link(&argv);
+
     // Only one Fonix runs at a time (main.js requestSingleInstanceLock).
     if already_running() {
+        if let Some(url) = startup_link {
+            let dir = appdata_dir().join("Fonix_Gen1");
+            let _ = app_main::ipc::app_handlers::forward_deep_link(&url, &dir);
+        } else if !quiet_launch() {
+            // Plain second launch: main.js shows the existing window. A quiet
+            // (login) launch stays silent.
+            signal_running_instance();
+        }
         return;
     }
+    // Re-point fonix:// at this Rust executable every start (the old Electron
+    // install may own the registry key). Only the primary instance registers,
+    // matching main.js.
+    app_main::ipc::app_handlers::register_protocol();
     // Same startup order as Electron: pin the data home, migrate, bootstrap.
     let _ = data_dir();
-    let migrated = electron_main::bootstrap::fonix_migrate::migrate_fonix_data();
+    let migrated = app_main::bootstrap::fonix_migrate::migrate_fonix_data();
     if !migrated.is_empty() {
         println!("[Fonix] data migration: {}", migrated.join("; "));
     }
-    let _ = electron_main::bootstrap::stonic_bootstrap::ensure_stonic_directories();
+    let _ = app_main::bootstrap::stonic_bootstrap::ensure_stonic_directories();
 
     let app = tauri::Builder::default()
-        .setup(|_app| {
+        // main.js registerMediaProtocol: stonic-media:// serves videos.
+        .register_uri_scheme_protocol(services::static_server::MEDIA_SCHEME, |ctx, request| {
+            media_protocol_response(ctx.app_handle(), &request)
+        })
+        // main.js will-navigate guard: the app frame stays on its own origin;
+        // http(s) links open in the browser.
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry, ()>::new("fonix-navigation")
+                .on_navigation(|_webview, url| {
+                    let internal = matches!(url.scheme(), "tauri" | "ipc" | "about")
+                        || matches!(url.host_str(), Some("tauri.localhost" | "ipc.localhost"))
+                        // Dev server (Vite) only; not the local API port.
+                        || matches!(
+                            (url.host_str(), url.port()),
+                            (Some("localhost" | "127.0.0.1"), None | Some(1420))
+                        );
+                    if internal {
+                        return true;
+                    }
+                    if matches!(url.scheme(), "http" | "https") {
+                        let _ = open_url(url.as_str());
+                    }
+                    false
+                })
+                .build(),
+        )
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            if let Some(url) = startup_link {
+                let h = handle.clone();
+                // Give the webview time to load its auth listener.
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                    app_main::ipc::app_handlers::handle_deep_link(&url, Some(h));
+                });
+            }
+            let dir = data_dir();
+            let listener_handle = handle.clone();
+            let _ = app_main::ipc::app_handlers::start_deep_link_listener(&dir, move |url| {
+                let h = listener_handle.clone();
+                std::thread::spawn(move || {
+                    app_main::ipc::app_handlers::handle_deep_link(&url, Some(h));
+                });
+            });
             // Phone PWA is served from the embedded pwa/ files.
             let _ = services::pwa_server::start();
+            // main.js startUiServer: the renderer fetches http://localhost:45678
+            // for cloud balance, payment config and the website links. Tauri
+            // serves the renderer itself, so only the local API routes stay.
+            start_local_api_server(dir);
+            // A second launch asks this instance to show its window.
+            start_show_listener(handle.clone());
+            // Close hides to the background (main.js close -> hideToBackground);
+            // only an approved quit really closes the window. The tray is not
+            // ported (the tauri `tray-icon` feature is not enabled), so a
+            // hidden window comes back on the next launch.
+            if let Some(window) = app.get_webview_window("main") {
+                let window_for_event = window.clone();
+                window.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        if !QUIT_APPROVED.load(Ordering::SeqCst) {
+                            api.prevent_close();
+                            let _ = window_for_event.hide();
+                        }
+                    }
+                });
+            }
+            // main.js logs the Neon service status at startup.
+            println!("[Fonix] Neon services: {}", services::neon::index::status());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![ipc])
         .build(tauri::generate_context!())
         .expect("error while building FONIX");
 
-    app.run(|_app_handle, event| {
-        if matches!(event, tauri::RunEvent::Exit) {
-            if let Some(store) = CHAT_STORE.get() {
-                store.flush_sync();
+    app.run(|app_handle, event| match event {
+        // Windows shutdown / session end and programmatic quits: let go
+        // (main.js session-end / powerMonitor shutdown set quitApproved).
+        RunEvent::ExitRequested { .. } => QUIT_APPROVED.store(true, Ordering::SeqCst),
+        RunEvent::Exit => shutdown_services(),
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => show_main_window(app_handle),
+        // main.js `open-url`: macOS delivers fonix:// links as an event.
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+        RunEvent::Opened { urls } => {
+            for url in urls {
+                app_main::ipc::app_handlers::handle_deep_link(url.as_str(), Some(app_handle.clone()));
             }
         }
+        _ => {}
     });
 }
 
@@ -65,27 +159,20 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
         // ── paths / app info ────────────────────────────────────────────────
         "get-app-version" => json!(env!("CARGO_PKG_VERSION")),
         "get-documents-path" => json!(documents_dir().to_string_lossy()),
-        "get-notes-path" => json!(data_dir().join("notes").to_string_lossy()),
-        "get-stonic-data-path" => json!(data_dir().to_string_lossy()),
+        "get-notes-path" => json!(data_dir().join("notes.json").to_string_lossy()),
+        "get-stonic-data-path" => json!(documents_dir().join("Fonix Data").to_string_lossy()),
 
         // ── auth (local session store) ───────────────────────────────────────
-        "get-stored-user" | "auth-get-stored" | "auth-get-profile" => {
-            kv_read(channel).unwrap_or(Value::Null)
-        }
-        "auth-save" => {
-            kv_write(channel, args.first().cloned().unwrap_or(Value::Null));
-            json!({ "ok": true })
-        }
-        "auth-delete" => {
-            kv_delete(channel);
-            json!({ "ok": true })
-        }
-        "auth-logout-device" => {
-            for key in ["auth-get-stored", "auth-get-profile", "get-stored-user"] {
-                kv_delete(key);
-            }
-            json!({ "ok": true })
-        }
+        // Auth/session/entitlement channels are owned by app_handlers (index.rs).
+        // Cloud sign-in now goes through the Fonix website Worker: answer the
+        // old renderer honestly instead of pointing it at a retired project.
+        "stonic-cloud-supabase-config" | "maya-cloud-supabase-config" => json!({
+            "success": false,
+            "configured": false,
+            "url": "",
+            "anonKey": "",
+            "error": "cloud_moved_to_worker",
+        }),
 
         // ── onboarding / system ─────────────────────────────────────────────
         "onboarding:machine-scan" => machine_scan(),
@@ -93,7 +180,7 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
             if let Some(step) = args.first() {
                 kv_write("onboarding-step", step.clone());
             }
-            kv_read("onboarding-step").unwrap_or(json!(0))
+            json!({ "success": true })
         }
         "get-detailed-system-info" => system_info(),
         "get-processes" => processes(),
@@ -114,20 +201,24 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
             json!({ "success": true })
         }
 
-        // ── updater / startup (updater not ported yet) ──────────────────────
+        // ── updater / startup ───────────────────────────────────────────────
+        // The staged-updater controller is not ported; these are the same
+        // fallback envelopes main.js registers when it cannot start.
         "check-for-updates" => json!({ "status": "not-available" }),
-        "install-update" | "download-update" => {
-            json!({ "success": false, "error": "UPDATER_UNAVAILABLE" })
+        "install-update" => json!({ "success": false, "error": "UPDATER_UNAVAILABLE" }),
+        "download-update" => download_update(),
+        "get-auto-update-enabled" => json!(auto_update_enabled()),
+        "save-auto-update-enabled" => {
+            save_auto_update_enabled(args.first().and_then(Value::as_bool).unwrap_or(false));
+            json!(true)
         }
-        "get-auto-update-enabled" => json!(false),
-        "save-auto-update-enabled" => json!({ "ok": true }),
         "startup:get-launch" => {
             json!({ "success": true, "quiet": quiet_launch() && !QUIET_USED.load(Ordering::Relaxed) })
         }
-        "startup:get-state" => json!({ "enabled": false }),
-        "startup:set-enabled" => json!({ "ok": true }),
+        "startup:get-state" => launch_at_login().get_state(),
+        "startup:set-enabled" => launch_at_login().set_enabled(args.first().unwrap_or(&Value::Null)),
         "startup:used" => {
-            QUIET_USED.store(true, Ordering::Relaxed);
+            finish_quiet(window);
             json!({ "ok": true })
         }
 
@@ -141,10 +232,109 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
             open_link(channel, args)
         }
         "system-open" => system_open(args),
-        "initialize-vault" => json!(vault_dir().to_string_lossy()),
+        "initialize-vault" => {
+            let vault = vault_dir();
+            let _ = fs::create_dir_all(&vault);
+            json!(vault.to_string_lossy())
+        }
         "open-vault-folder" => open_vault(),
         "open-info-panel" | "close-info-panel" => json!({ "success": true }),
         "get-info-panel-data" => json!({ "success": true, "data": null }),
+        "read-bootstrap-files" => read_bootstrap_files(),
+        "write-bootstrap-file" => write_bootstrap_file(args),
+        "found-us:config" => Value::Null,
+        "found-us:save" => {
+            kv_write("found-us", args.first().cloned().unwrap_or(Value::Null));
+            json!({ "success": true })
+        }
+        "plan-menu" => json!({ "success": false, "error": "Could not check your plan." }),
+        "support-contact" => json!({ "success": true }),
+        "polar-checkout" | "subscription-portal" => {
+            let path = if channel == "polar-checkout" { "/checkout" } else { "/account" };
+            let url = format!("{}{path}?from=app", services::local_api::get_api_base());
+            match open_url(&url) {
+                Ok(()) => json!({ "success": true, "url": url }),
+                Err(e) => json!({ "success": false, "error": e }),
+            }
+        }
+        "payment-claim-status" | "payment-claim-submit" => {
+            json!({ "success": false, "error": "Not signed in." })
+        }
+        "report-character" => json!({ "success": false }),
+        "get-voice-assistant-mode" => json!(kv_read("get-voice-assistant-mode")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "unified".to_string())),
+        "save-voice-assistant-mode" => {
+            kv_write("get-voice-assistant-mode", args.first().cloned().unwrap_or(json!("unified")));
+            json!(true)
+        }
+        "get-voice-provider" => json!(kv_read("get-voice-provider")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "gemini".to_string())),
+        "save-voice-provider" => {
+            kv_write("get-voice-provider", args.first().cloned().unwrap_or(json!("gemini")));
+            json!(true)
+        }
+        "get-sub-agent-config" => kv_read("get-sub-agent-config")
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({})),
+        "save-sub-agent-config" => {
+            kv_write("get-sub-agent-config", args.first().cloned().unwrap_or(json!({})));
+            json!(true)
+        }
+        "get-custom-models" => kv_read("get-custom-models")
+            .filter(Value::is_array)
+            .unwrap_or_else(|| json!([])),
+        "save-custom-models" => {
+            kv_write("get-custom-models", args.first().cloned().unwrap_or(json!([])));
+            json!(true)
+        }
+        "get-prefer-direct-gemini" => json!(kv_read("get-prefer-direct-gemini")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)),
+        "save-prefer-direct-gemini" => {
+            kv_write("get-prefer-direct-gemini", json!(args.first().and_then(Value::as_bool).unwrap_or(false)));
+            json!(true)
+        }
+        "load-user-profile" => kv_read("load-user-profile")
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({})),
+        "save-user-profile" => {
+            kv_write("load-user-profile", args.first().cloned().unwrap_or(json!({})));
+            json!(true)
+        }
+        "load-history-settings" => kv_read("load-history-settings")
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({})),
+        "save-history-settings" => {
+            kv_write("load-history-settings", args.first().cloned().unwrap_or(json!({})));
+            json!(true)
+        }
+        "clear-history" => {
+            kv_write("load-history", json!([]));
+            json!(true)
+        }
+        "get-wake-word-enabled" => json!(kv_read("get-wake-word-enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)),
+        "set-wake-word-enabled" | "set-wake-word-name" => {
+            kv_write(channel, args.first().cloned().unwrap_or(Value::Null));
+            json!(true)
+        }
+
+        // ── push-to-talk (services/push-to-talk.js; UI reads `.shortcut.label`) ──
+        "ptt:get-state" => ptt_state(),
+        "ptt:set-prefs" => {
+            let patch = args.first().cloned().unwrap_or(json!({}));
+            if patch.is_object() {
+                kv_write("ptt-prefs", patch);
+            }
+            json!({ "ok": true, "state": ptt_state() })
+        }
+        "ptt:recording" => {
+            kv_write("ptt-recording", args.first().cloned().unwrap_or(json!(false)));
+            json!({ "ok": true })
+        }
 
         // ── clipboard ───────────────────────────────────────────────────────
         "clipboard-read" => json!({
@@ -160,17 +350,30 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
         // ── skills (src/ipc/skills_handlers.rs) ──────────────────────────────
         "skills-get-all" | "skills-load-content" | "skills-save" | "skills-delete"
         | "skills-toggle" | "skills-open-folder" => {
-            electron_main::ipc::skills_handlers::handle(channel, args).unwrap_or(Value::Null)
+            app_main::ipc::skills_handlers::handle(channel, args).unwrap_or(Value::Null)
         }
 
         // ── chat history (services/chat_store.rs) ───────────────────────────
         "save-chats" => json!(chat_store().save(args.first().unwrap_or(&Value::Null))),
         "load-chats" => chat_store().load(),
 
+        // ── dashboard settings (Electron stored an object; the modal reads
+        // `.interests` and `.refreshInterval` unconditionally) ──────────────
+        "load-dashboard-settings" => kv_read("load-dashboard-settings").unwrap_or_else(|| {
+            json!({
+                "interests": ["Technology", "Artificial Intelligence", "Global Economy"],
+                "refreshInterval": 3600,
+            })
+        }),
+        "save-dashboard-settings" => {
+            kv_write("load-dashboard-settings", args.first().cloned().unwrap_or(json!({})));
+            json!(true)
+        }
+
         // ── generic local stores (settings and similar channels) ────────────
         other if other.starts_with("save-") => {
             kv_write(other, args.first().cloned().unwrap_or(Value::Null));
-            json!({ "ok": true })
+            json!(true)
         }
         other if other.starts_with("load-") => kv_read(other).unwrap_or_else(|| {
             if matches!(
@@ -197,10 +400,82 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
         }
         other if other.starts_with("get-") => kv_read(other).unwrap_or(Value::Null),
 
-        _ => electron_main::ipc::index::dispatch(channel).unwrap_or_else(|| {
+        // ── remote control (services/remote_control.rs) ─────────────────────
+        "remote-control-start" | "remote-control-stop" | "remote-control-status" => {
+            services::remote_control::handle(channel).unwrap_or(Value::Null)
+        }
+
+        _ => app_main::ipc::index::dispatch(channel, args).unwrap_or_else(|| {
             json!({ "ok": false, "error": format!("not implemented in Rust host yet: {channel}") })
         }),
     }
+}
+
+// ── bootstrap files / push-to-talk ──────────────────────────────────────────
+
+fn read_bootstrap_files() -> Value {
+    let dir = documents_dir().join("Fonix Data");
+    let mut files = serde_json::Map::new();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() || meta.len() > 512 * 1024 {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let lower = name.to_ascii_lowercase();
+            if !(lower.ends_with(".md") || lower.ends_with(".txt") || lower.ends_with(".json")) {
+                continue;
+            }
+            if let Ok(text) = fs::read_to_string(&path) {
+                files.insert(name, json!(text));
+            }
+        }
+    }
+    json!({ "success": true, "files": files })
+}
+
+fn write_bootstrap_file(args: &[Value]) -> Value {
+    let payload = args.first().cloned().unwrap_or(json!({}));
+    let raw_name = payload
+        .get("name")
+        .or_else(|| payload.get("file"))
+        .and_then(Value::as_str)
+        .unwrap_or("MEMORY.md");
+    let name = Path::new(raw_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or("MEMORY.md");
+    let content = payload.get("content").and_then(Value::as_str).unwrap_or("");
+    let dir = documents_dir().join("Fonix Data");
+    if let Err(e) = fs::create_dir_all(&dir) {
+        return json!({ "success": false, "error": e.to_string() });
+    }
+    let path = dir.join(name);
+    match fs::write(&path, content) {
+        Ok(()) => json!({ "success": true, "path": path.to_string_lossy() }),
+        Err(e) => json!({ "success": false, "error": e.to_string() }),
+    }
+}
+
+fn ptt_state() -> Value {
+    let prefs = kv_read("ptt-prefs").unwrap_or_else(|| json!({}));
+    let mode = prefs.get("mode").and_then(Value::as_str).unwrap_or("conversation");
+    let shortcut = prefs
+        .get("shortcut")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({ "code": "Backquote", "mods": [], "label": "`" }));
+    json!({
+        "mode": mode,
+        "shortcut": shortcut,
+        "defaultLabel": "`",
+        "defaultBlockedBy": null,
+        "supported": { "shortcut": cfg!(windows) },
+        "status": { "state": "off", "error": null },
+    })
 }
 
 // ── paths ────────────────────────────────────────────────────────────────────
@@ -432,9 +707,11 @@ fn window_control(window: &WebviewWindow, args: &[Value]) -> Value {
             let current = window.is_fullscreen().unwrap_or(false);
             let _ = window.set_fullscreen(!current);
         }
-        "close" | "quit" => {
+        "close" => {
+            // Hides to the background; the CloseRequested handler decides.
             let _ = window.close();
         }
+        "quit" => request_quit(window.app_handle()),
         _ => {}
     }
     json!({ "success": true })
@@ -460,8 +737,21 @@ fn run_powershell(script: &str) -> Option<String> {
 }
 
 fn open_url(url: &str) -> Result<(), String> {
+    if url.contains('"') {
+        return Err("Blocked link.".to_string());
+    }
     let mut cmd = std::process::Command::new("cmd");
-    cmd.args(["/C", "start", "", url]);
+    // cmd splits on '&' unless the URL is quoted: auth links carry ?challenge=..&state=..
+    // raw_arg keeps our quotes literal; Command::arg would escape them as \" and
+    // cmd.exe does not read that as a quote.
+    cmd.args(["/C", "start", ""]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.raw_arg(format!("\"{url}\""));
+    }
+    #[cfg(not(windows))]
+    cmd.arg(format!("\"{url}\""));
     hide_console(&mut cmd);
     cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
@@ -1004,6 +1294,7 @@ fn http_fetch(args: &[Value]) -> Value {
 
 static CHAT_STORE: OnceLock<std::sync::Arc<services::chat_store::ChatStore>> = OnceLock::new();
 static QUIET_USED: AtomicBool = AtomicBool::new(false);
+static QUIT_APPROVED: AtomicBool = AtomicBool::new(false);
 
 fn chat_store() -> &'static std::sync::Arc<services::chat_store::ChatStore> {
     CHAT_STORE.get_or_init(|| services::chat_store::ChatStore::new(data_dir().join("chats.json")))
@@ -1023,17 +1314,359 @@ fn trace_ipc(channel: &str) {
         channel.replace('"', "")
     );
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(file) {
-        use std::io::Write;
         let _ = f.write_all(line.as_bytes());
     }
 }
 
 /// Windows login / shortcut launch (main.js isQuietLaunch).
+///
+/// main.js also created the big window hidden on a quiet start because the
+/// floating presence was the visible face. This host has no presence overlay,
+/// so the window stays visible; the renderer still gets the quiet flag.
 fn quiet_launch() -> bool {
     static QUIET: OnceLock<bool> = OnceLock::new();
     *QUIET.get_or_init(|| {
-        std::env::args().any(|a| a == "--stonic-startup" || a == "--stonic-quiet-launch")
+        let argv: Vec<String> = std::env::args().collect();
+        let simulate = std::env::var("STONIC_SIMULATE_STARTUP").ok();
+        services::launch_at_login::is_quiet_launch(&argv, simulate.as_deref())
     })
+}
+
+/// The first show ends a quiet start and tells the renderer, like main.js
+/// `showMainWindow` / the `startup:used` handler. The shim must forward
+/// `startup:launch` for the UI to hear it.
+fn finish_quiet(window: &WebviewWindow) {
+    if quiet_launch() && !QUIET_USED.swap(true, Ordering::SeqCst) {
+        let _ = window.emit("startup:launch", json!({ "quiet": false }));
+    }
+}
+
+/// Bring the main window forward (main.js showMainWindow).
+fn show_main_window(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else { return };
+    finish_quiet(&window);
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
+    // Windows keeps a background app behind the foreground lock; main.js did
+    // the same short always-on-top round trip to raise the window.
+    if !window.is_always_on_top().unwrap_or(false) {
+        let _ = window.set_always_on_top(true);
+        let _ = window.set_always_on_top(false);
+    }
+}
+
+/// Quit from the tray/UI/Ctrl+Q (main.js requestQuit -> approveQuit).
+fn request_quit(app: &AppHandle) {
+    // Face Lock is not ported (facelock_handlers reports it unsupported), so
+    // there is no lock screen to pass first.
+    QUIT_APPROVED.store(true, Ordering::SeqCst);
+    app.exit(0);
+}
+
+/// before-quit cleanup: flush what owns state and stop the background services
+/// that can hold resources (main.js does the same for its managers).
+fn shutdown_services() {
+    if let Some(store) = CHAT_STORE.get() {
+        store.flush_sync();
+    }
+    services::remote_control::stop_remote_control();
+    services::neon::index::shutdown();
+}
+
+// ── second instance: show the running window ───────────────────────────────
+
+const SHOW_PORT_FILE: &str = "show.port";
+
+/// A plain second launch has no Electron `second-instance` event to hook, so
+/// it connects to the running instance's loopback listener instead.
+fn signal_running_instance() {
+    let Ok(text) = fs::read_to_string(data_dir().join(SHOW_PORT_FILE)) else { return };
+    let Ok(port) = text.trim().parse::<u16>() else { return };
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
+        let _ = stream.write_all(b"show\n");
+    }
+}
+
+fn start_show_listener(app: AppHandle) {
+    let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)) else { return };
+    let Ok(port) = listener.local_addr().map(|addr| addr.port()) else { return };
+    let dir = data_dir();
+    let _ = fs::create_dir_all(&dir);
+    let _ = fs::write(dir.join(SHOW_PORT_FILE), port.to_string());
+    std::thread::spawn(move || {
+        for _ in listener.incoming().flatten() {
+            show_main_window(&app);
+        }
+    });
+}
+
+// ── local API server (main.js startUiServer, renderer part dropped) ────────
+
+const LOCAL_API_PORT: u16 = 45678;
+
+/// Tauri serves the renderer from `frontendDist`; the UI still fetches
+/// `http://localhost:45678` for cloud balance, payment config, feedback and
+/// the website links, so those local API routes stay on main.js's port.
+fn start_local_api_server(data_dir: PathBuf) {
+    let Ok(listener) = TcpListener::bind(("127.0.0.1", LOCAL_API_PORT)) else {
+        println!("[Fonix] local API not started: port {LOCAL_API_PORT} is busy");
+        return;
+    };
+    let api = Arc::new(services::local_api::create_local_api(Some(data_dir)));
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let api = api.clone();
+            std::thread::spawn(move || {
+                let _ = serve_local_api(stream, &api);
+            });
+        }
+    });
+    println!("[Fonix] local API serving at http://127.0.0.1:{LOCAL_API_PORT}");
+}
+
+fn serve_local_api(mut stream: TcpStream, api: &services::local_api::LocalApi) -> Option<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    stream.set_write_timeout(Some(Duration::from_secs(5))).ok()?;
+
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let head_end = loop {
+        let read = stream.read(&mut chunk).ok()?;
+        if read == 0 {
+            return None;
+        }
+        raw.extend_from_slice(&chunk[..read]);
+        if let Some(position) = raw.windows(4).position(|bytes| bytes == &b"\r\n\r\n"[..]) {
+            break position;
+        }
+        if raw.len() > 64 * 1024 {
+            return None;
+        }
+    };
+
+    let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let mut request_line = lines.next()?.split_whitespace();
+    let method = request_line.next()?.to_string();
+    let target = request_line.next()?.to_string();
+
+    let mut headers = serde_json::Map::new();
+    let mut content_length = 0usize;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else { continue };
+        let name = name.trim().to_ascii_lowercase();
+        let value = value.trim().to_string();
+        if name == "content-length" {
+            content_length = value.parse().unwrap_or(0);
+        }
+        headers.insert(name, json!(value));
+    }
+    let headers = Value::Object(headers);
+
+    let mut body = raw[head_end + 4..].to_vec();
+    while body.len() < content_length {
+        let read = stream.read(&mut chunk).ok()?;
+        if read == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..read]);
+    }
+
+    // main.js isLocalRequestAllowed: only loopback Host values, and only the
+    // app's own origins (the Tauri webview is no longer this server's origin).
+    if !local_request_allowed(&headers, LOCAL_API_PORT) {
+        write_http(&mut stream, 403, "text/plain", &[], b"Forbidden", false);
+        return Some(());
+    }
+    let origin = headers.get("origin").and_then(Value::as_str).unwrap_or("").to_string();
+    let mut cors = cors_headers(&origin);
+    if method == "OPTIONS" {
+        // Browsers preflight any non-simple header; echo what the app asked
+        // for instead of guessing (the origin is already restricted above).
+        if let Some(requested) = headers.get("access-control-request-headers").and_then(Value::as_str) {
+            cors.retain(|(name, _)| !name.eq_ignore_ascii_case("Access-Control-Allow-Headers"));
+            cors.push(("Access-Control-Allow-Headers".to_string(), requested.to_string()));
+        }
+        write_http(&mut stream, 204, "", &cors, b"", false);
+        return Some(());
+    }
+
+    let body_text = String::from_utf8_lossy(&body).into_owned();
+    let head_only = method == "HEAD";
+    match api.handle(&method, &target, &headers, &body_text) {
+        Some(response) => {
+            let mut extra = cors;
+            for (name, value) in response.headers {
+                // We write our own length and close the connection.
+                if name.eq_ignore_ascii_case("content-length") || name.eq_ignore_ascii_case("connection") {
+                    continue;
+                }
+                // The handler may set its own CORS header; never send two.
+                if extra.iter().any(|(existing, _)| existing.eq_ignore_ascii_case(&name)) {
+                    continue;
+                }
+                extra.push((name, value));
+            }
+            write_http(&mut stream, response.status, "", &extra, response.body.as_bytes(), head_only);
+        }
+        None => write_http(&mut stream, 404, "text/plain", &cors, b"Not Found", head_only),
+    }
+    Some(())
+}
+
+fn local_request_allowed(headers: &Value, port: u16) -> bool {
+    let header = |name: &str| headers.get(name).and_then(Value::as_str).unwrap_or("");
+    let host_ok = |value: &str| {
+        let value = value.trim().to_ascii_lowercase();
+        let (host, got_port) = match value.rsplit_once(':') {
+            Some((host, port)) => (host, port.parse::<u16>().ok()),
+            None => (value.as_str(), None),
+        };
+        matches!(host, "127.0.0.1" | "localhost") && got_port == Some(port)
+    };
+    if !host_ok(header("host")) {
+        return false;
+    }
+    let origin = header("origin");
+    if origin.is_empty() {
+        return true;
+    }
+    let Ok(url) = origin.parse::<tauri::Url>() else { return false };
+    matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "tauri.localhost"))
+}
+
+fn cors_headers(origin: &str) -> Vec<(String, String)> {
+    if origin.is_empty() {
+        return Vec::new();
+    }
+    vec![
+        ("Access-Control-Allow-Origin".to_string(), origin.to_string()),
+        ("Vary".to_string(), "Origin".to_string()),
+        ("Access-Control-Allow-Methods".to_string(), "GET, POST, OPTIONS".to_string()),
+        ("Access-Control-Allow-Headers".to_string(), "Content-Type, Authorization".to_string()),
+        ("Access-Control-Max-Age".to_string(), "600".to_string()),
+    ]
+}
+
+fn write_http(
+    stream: &mut TcpStream,
+    status: u16,
+    mime: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    head_only: bool,
+) {
+    let reason = match status {
+        200 => "OK",
+        204 => "No Content",
+        302 => "Found",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        500 => "Internal Server Error",
+        503 => "Service Unavailable",
+        _ => "OK",
+    };
+    let mut head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n",
+        body.len()
+    );
+    if !mime.is_empty() {
+        head.push_str(&format!("Content-Type: {mime}\r\n"));
+    }
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    let _ = stream.write_all(head.as_bytes());
+    if !head_only {
+        let _ = stream.write_all(body);
+    }
+    let _ = stream.flush();
+}
+
+// ── stonic-media protocol (main.js registerMediaProtocol) ──────────────────
+
+fn media_protocol_response(
+    app: &AppHandle,
+    request: &tauri::http::Request<Vec<u8>>,
+) -> tauri::http::Response<Vec<u8>> {
+    let media_dir = app.path().resource_dir().unwrap_or_default().join("videos");
+    let raw = request.uri().to_string();
+    // WebView2 exposes custom schemes as http://stonic-media.localhost/...
+    let mapped = match raw.parse::<tauri::Url>() {
+        Ok(url)
+            if matches!(url.host_str(), Some("stonic-media" | "stonic-media.localhost")) =>
+        {
+            format!("{}://local{}", services::static_server::MEDIA_SCHEME, url.path())
+        }
+        _ => raw,
+    };
+    let status_body = match services::static_server::media_url_to_path(&mapped, &media_dir) {
+        Ok(file) => match fs::read(&file) {
+            // shortcut: whole file in memory, no Range requests; upgrade if
+            // large videos ever ship with the app.
+            Ok(bytes) => {
+                return tauri::http::Response::builder()
+                    .status(200)
+                    .header("Content-Type", services::static_server::mime_type(&file))
+                    .header("Cache-Control", "no-cache")
+                    .body(bytes)
+                    .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()));
+            }
+            Err(_) => (500, Vec::new()),
+        },
+        Err(status) => (status, Vec::new()),
+    };
+    tauri::http::Response::builder()
+        .status(status_body.0)
+        .body(status_body.1)
+        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
+}
+
+// ── launch-at-login / auto-update settings ──────────────────────────────────
+
+fn launch_at_login() -> services::launch_at_login::LaunchAtLogin {
+    let exec = std::env::current_exe().unwrap_or_default();
+    services::launch_at_login::LaunchAtLogin::new(
+        &data_dir(),
+        cfg!(not(debug_assertions)),
+        &exec,
+    )
+}
+
+fn auto_update_file() -> PathBuf {
+    data_dir().join("auto_update.json")
+}
+
+fn auto_update_enabled() -> bool {
+    fs::read_to_string(auto_update_file())
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| value.get("enabled").and_then(Value::as_bool))
+        .unwrap_or(true)
+}
+
+fn save_auto_update_enabled(enabled: bool) {
+    let _ = fs::write(
+        auto_update_file(),
+        serde_json::to_string_pretty(&json!({ "enabled": enabled })).unwrap_or_default(),
+    );
+}
+
+/// main.js `download-update` opens the website's download page.
+fn download_update() -> Value {
+    let url = format!("{}/download", services::local_api::get_api_base());
+    match open_url(&url) {
+        Ok(()) => json!({ "success": true, "url": url }),
+        Err(error) => json!({ "success": false, "error": error }),
+    }
 }
 
 #[cfg(windows)]
@@ -1069,4 +1702,19 @@ fn already_running() -> bool {
 #[cfg(not(windows))]
 fn already_running() -> bool {
     false
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn local_api_only_accepts_loopback_hosts_and_app_origins() {
+        let ok = json!({ "host": "localhost:45678", "origin": "http://tauri.localhost" });
+        assert!(local_request_allowed(&ok, 45678));
+        assert!(local_request_allowed(&json!({ "host": "127.0.0.1:45678" }), 45678));
+        assert!(!local_request_allowed(&json!({ "host": "evil.example:45678" }), 45678));
+        assert!(!local_request_allowed(&json!({ "host": "localhost:45678", "origin": "https://evil.example" }), 45678));
+        assert!(!local_request_allowed(&json!({ "host": "localhost:1" }), 45678));
+    }
 }

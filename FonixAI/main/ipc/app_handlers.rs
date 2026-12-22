@@ -1,24 +1,35 @@
-// Port of FONIX-GEN1/Fonix/main/ipc/app-handlers.js.
-//
-// The channels with native equivalents are answered by the host dispatcher in
-// FonixAI/main.rs: local auth store, paths, startup flags, vault, info panel
-// and the updater fallbacks. Account/licence Worker calls are not ported.
+// Port of FONIX-GEN1/Fonix/main/ipc/app-handlers.js account/auth part.
 //
 // Sign-in: `auth-start-callback-server` builds the PKCE login URL exactly like
-// the Electron app (the UI opens it in the browser). `auth-stop-callback-server`
-// clears the pending login. The `fonix://auth` deep link that finishes the
-// exchange is not received yet: that needs OS protocol registration and
-// second-instance forwarding, so no callback event is emitted.
+// the Electron app (the UI opens it in the browser). The browser returns to
+// `fonix://auth?ticket=..&state=..`; this host owns that protocol registration,
+// forwards second-instance links to the running window, exchanges the ticket
+// for the device session and emits `auth-callback-received` to the UI.
+//
+// Session data uses the same DPAPI-protected `fonix-session.json` as Electron,
+// so a login made in either app is visible to the other.
 
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use tauri::{AppHandle, Emitter, Manager};
 
+use crate::services::account_profile;
+use crate::services::key_store;
 use crate::services::local_api;
 use crate::services::machine_id;
+use crate::services::session_store::{ObjectStore, SessionStore};
 
 const LOGIN_TTL_MS: u64 = 10 * 60 * 1000;
+const DEEP_LINK_PORT_FILE: &str = "deep-link.port";
+const MAX_DEEP_LINK_LEN: usize = 4096;
 
 struct PendingLogin {
     verifier: String,
@@ -27,13 +38,323 @@ struct PendingLogin {
 }
 
 static PENDING_LOGIN: Mutex<Option<PendingLogin>> = Mutex::new(None);
+static REFRESH_LOCK: Mutex<()> = Mutex::new(());
+static LAST_APPROVED: AtomicBool = AtomicBool::new(false);
 
-pub fn handle(channel: &str) -> Option<Value> {
+struct KeyStoreStore;
+
+impl ObjectStore for KeyStoreStore {
+    fn read_object(&self, file: &Path) -> Option<Value> {
+        key_store::read_object(file)
+    }
+
+    fn write_object(&self, file: &Path, value: &Value) -> Result<(), String> {
+        key_store::write_object(file, value);
+        Ok(())
+    }
+}
+
+fn session_store() -> SessionStore {
+    SessionStore::with_store(crate::data_dir(), Box::new(KeyStoreStore))
+}
+
+fn current_session() -> Option<Value> {
+    session_store().read()
+}
+
+fn save_session(value: &Value) -> bool {
+    session_store().write(value).is_ok()
+}
+
+/// Clear the local session and best-effort revoke the device token.
+fn clear_session() {
+    let old = current_session();
+    if let Some(token) = old
+        .as_ref()
+        .and_then(|session| session.get("access_token"))
+        .and_then(Value::as_str)
+        .filter(|token| !token.is_empty())
+        .map(str::to_string)
+    {
+        std::thread::spawn(move || {
+            let _ = worker_request(
+                "/api/auth/app/logout",
+                &json!({ "method": "POST", "token": token, "body": {} }),
+            );
+        });
+    }
+    session_store().clear();
+}
+
+pub fn handle(channel: &str, args: &[Value]) -> Option<Value> {
     match channel {
         "auth-start-callback-server" => Some(start_google_login()),
         "auth-stop-callback-server" => Some(stop_callback_server()),
+        "auth-get-stored" => Some(auth_get_stored()),
+        "auth-save" => Some(auth_save(args)),
+        "auth-get-profile" => Some(auth_get_profile()),
+        "auth-delete" | "auth-logout-device" => Some(clear_and_revoke()),
+        "access-check" | "access-get-envelope" => Some(access_safe()),
+        "license-passed" => Some(json!(
+            access_envelope().get("approved").and_then(Value::as_bool) == Some(true)
+        )),
+        "license-activate" => Some(license_activate(args)),
+        "license-status" => Some(license_status()),
+        "stonic-cloud-token" => Some(cloud_token()),
+        "stonic-cloud-device-key-get" => Some(device_key_get()),
+        "stonic-cloud-device-key-save" => Some(device_key_save(args)),
+        "stonic-cloud-device-key-clear" => Some(device_key_clear()),
         _ => None,
     }
+}
+
+fn clear_and_revoke() -> Value {
+    clear_session();
+    if let Ok(mut pending) = PENDING_LOGIN.lock() {
+        *pending = None;
+    }
+    json!({ "success": true })
+}
+
+fn access_safe() -> Value {
+    access_envelope()
+}
+
+fn cloud_token() -> Value {
+    let Some(current) = ensure_fresh_session() else {
+        return json!({ "success": false, "error": "Not signed in." });
+    };
+    let token = current.get("access_token").and_then(Value::as_str).unwrap_or("");
+    if token.is_empty() {
+        return json!({ "success": false, "error": "Not signed in." });
+    }
+    let refresh = current.get("refresh_token").and_then(Value::as_str).unwrap_or("");
+    let email = current
+        .get("user")
+        .and_then(|user| user.get("email"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    json!({
+        "success": true,
+        "token": token,
+        "refreshToken": refresh,
+        "baseUrl": local_api::get_api_base(),
+        "email": email,
+    })
+}
+
+fn device_info() -> (String, String) {
+    let data_dir = crate::data_dir();
+    let raw = machine_id::get_machine_id(Some(data_dir.as_path()));
+    let device_id = if raw.is_empty() {
+        String::new()
+    } else {
+        safe_device_id(&raw)
+    };
+    let name = std::env::var("COMPUTERNAME")
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "This PC".to_string());
+    let device_name: String = name.chars().take(80).collect();
+    (device_id, device_name)
+}
+
+fn license_activate(args: &[Value]) -> Value {
+    let key = args
+        .first()
+        .and_then(|payload| match payload {
+            Value::Object(map) => map.get("key"),
+            Value::String(_) => Some(payload),
+            _ => None,
+        })
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let key_ok = key.len() >= 8
+        && key.len() <= 64
+        && key
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if !key_ok {
+        return json!({
+            "success": false,
+            "ok": false,
+            "code": "invalid_key",
+            "message": "That license key is not valid. Check it and try again.",
+        });
+    }
+    let Some(current) = ensure_fresh_session() else {
+        return json!({
+            "success": false,
+            "ok": false,
+            "code": "not_signed_in",
+            "message": "Please sign in again.",
+        });
+    };
+    let token = current
+        .get("access_token")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if token.is_empty() {
+        return json!({
+            "success": false,
+            "ok": false,
+            "code": "not_signed_in",
+            "message": "Please sign in again.",
+        });
+    }
+    let (device_id, device_name) = device_info();
+    if device_id.is_empty() {
+        return json!({
+            "success": false,
+            "ok": false,
+            "code": "no_device",
+            "message": "Could not read this PC's device id.",
+        });
+    }
+    let r = worker_request(
+        "/api/license/activate",
+        &json!({
+            "method": "POST",
+            "token": token,
+            "body": { "key": key, "deviceId": device_id, "deviceName": device_name },
+        }),
+    );
+    let status = r.get("status").and_then(Value::as_u64).unwrap_or(0);
+    let d = r.get("data").filter(|d| d.is_object());
+    if let Some(code) = d.and_then(|d| d.get("code")).and_then(Value::as_str) {
+        let ok = d.and_then(|d| d.get("ok")).and_then(Value::as_bool) == Some(true);
+        return json!({
+            "success": ok,
+            "ok": ok,
+            "code": code,
+            "plan": d.and_then(|d| d.get("plan")).cloned().filter(|p| !p.is_null()).unwrap_or(Value::Null),
+            "message": d.and_then(|d| d.get("message")).and_then(Value::as_str).unwrap_or(""),
+        });
+    }
+    if status == 0 {
+        return json!({
+            "success": false,
+            "ok": false,
+            "code": "network",
+            "message": "Could not reach the Fonix server.",
+        });
+    }
+    json!({
+        "success": false,
+        "ok": false,
+        "code": "unavailable",
+        "message": "Activation is not available right now. Please try again later.",
+    })
+}
+
+fn license_status() -> Value {
+    let (device_id, device_name) = device_info();
+    let base = json!({
+        "success": false,
+        "active": false,
+        "deviceMatch": false,
+        "deviceId": device_id,
+        "deviceName": device_name,
+        "device": { "id": device_id, "name": device_name },
+    });
+    let Some(current) = ensure_fresh_session() else { return base };
+    let token = current
+        .get("access_token")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if token.is_empty() || device_id.is_empty() {
+        return base;
+    }
+    let path = format!("/api/license/status?deviceId={}", url_encode(&device_id));
+    let r = worker_request(&path, &json!({ "token": token }));
+    if r.get("ok").and_then(Value::as_bool) != Some(true) {
+        return base;
+    }
+    let Some(d) = r.get("data").filter(|d| d.is_object()) else {
+        return base;
+    };
+    let name = d
+        .get("deviceName")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| device_name.clone());
+    json!({
+        "success": true,
+        "active": d.get("active").and_then(Value::as_bool) == Some(true),
+        "deviceMatch": d.get("deviceMatch").and_then(Value::as_bool) == Some(true),
+        "plan": d.get("plan").cloned().filter(|p| !p.is_null()).unwrap_or(Value::Null),
+        "keyHint": d.get("keyHint").cloned().filter(|k| !k.is_null()).unwrap_or(Value::Null),
+        "licenseKey": d.get("licenseKey").and_then(Value::as_str).map(|k| json!(k)).unwrap_or(Value::Null),
+        "deviceId": device_id,
+        "deviceName": name,
+        "device": { "id": device_id, "name": name },
+        "expiresAt": d.get("expiresAt").and_then(Value::as_str).map(|v| json!(v)).unwrap_or(Value::Null),
+        "daysLeft": d.get("daysLeft").filter(|v| v.is_number()).cloned().unwrap_or(Value::Null),
+        "durationDays": d.get("durationDays").filter(|v| v.is_number()).cloned().unwrap_or(Value::Null),
+        "expired": d.get("expired").and_then(Value::as_bool) == Some(true),
+        "lifetime": d.get("lifetime").and_then(Value::as_bool) == Some(true),
+        "bound": d.get("bound").and_then(Value::as_bool) == Some(true),
+    })
+}
+
+fn url_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn device_key_file() -> std::path::PathBuf {
+    crate::data_dir().join("device_key.json")
+}
+
+fn device_key_get() -> Value {
+    let data = fs::read_to_string(device_key_file())
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or_else(|| json!({}));
+    json!({
+        "success": true,
+        "key": data.get("key").and_then(Value::as_str).unwrap_or(""),
+        "deviceId": data.get("deviceId").and_then(Value::as_str).unwrap_or(""),
+    })
+}
+
+fn device_key_save(args: &[Value]) -> Value {
+    let payload = args.first().and_then(Value::as_object);
+    let key = payload
+        .and_then(|p| p.get("key").and_then(Value::as_str).or_else(|| p.get("deviceKey").and_then(Value::as_str)))
+        .unwrap_or("");
+    let device_id = payload
+        .and_then(|p| p.get("deviceId"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let file = device_key_file();
+    if let Some(parent) = file.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(
+        file,
+        serde_json::to_string_pretty(&json!({ "key": key, "deviceId": device_id })).unwrap_or_default(),
+    );
+    json!({ "success": true })
+}
+
+fn device_key_clear() -> Value {
+    let _ = fs::remove_file(device_key_file());
+    json!({ "success": true })
 }
 
 fn now_ms() -> u64 {
@@ -138,6 +459,611 @@ pub fn stop_callback_server() -> Value {
     json!({ "success": true })
 }
 
+// -- Worker HTTP (curl.exe ships with Windows) -------------------------------
+
+fn worker_request(pathname: &str, options: &Value) -> Value {
+    let url = format!(
+        "{}{}",
+        local_api::get_api_base().trim_end_matches('/'),
+        pathname
+    );
+    let method = options
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("GET")
+        .to_ascii_uppercase();
+    let body_text = match options.get("body") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(other) => Some(other.to_string()),
+    };
+
+    let mut cmd = Command::new("curl.exe");
+    cmd.args([
+        "-sS",
+        "-L",
+        "--max-time",
+        "30",
+        "-X",
+        method.as_str(),
+        "-w",
+        "\n__STATUS__%{http_code}",
+    ]);
+    let mut has_content_type = false;
+    if let Some(headers) = options.get("headers").and_then(Value::as_object) {
+        for (key, value) in headers {
+            if let Some(value) = value.as_str() {
+                if key.eq_ignore_ascii_case("content-type") {
+                    has_content_type = true;
+                }
+                cmd.arg("-H").arg(format!("{key}: {value}"));
+            }
+        }
+    }
+    if body_text.is_some() && !has_content_type {
+        cmd.arg("-H").arg("Content-Type: application/json");
+    }
+    if let Some(token) = options
+        .get("token")
+        .and_then(Value::as_str)
+        .filter(|token| !token.is_empty())
+    {
+        cmd.arg("-H").arg(format!("Authorization: Bearer {token}"));
+    }
+    if let Some(text) = body_text {
+        cmd.arg("--data-binary").arg(text);
+    }
+    cmd.arg(&url);
+    crate::hide_console(&mut cmd);
+
+    match cmd.output() {
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let (data_text, status) = match text.rsplit_once("\n__STATUS__") {
+                Some((data, status)) => (data.to_string(), status.trim().parse::<u16>().unwrap_or(0)),
+                None => (text.to_string(), 0),
+            };
+            if status == 0 && !out.status.success() {
+                return json!({
+                    "ok": false,
+                    "status": 0,
+                    "data": null,
+                    "error": String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                });
+            }
+            let data: Value = serde_json::from_str(&data_text).unwrap_or(Value::Null);
+            let ok = (200..300).contains(&status);
+            let error = if ok {
+                String::new()
+            } else {
+                data.get("message")
+                    .and_then(Value::as_str)
+                    .or_else(|| data.get("error").and_then(Value::as_str))
+                    .or_else(|| {
+                        data.get("error")
+                            .and_then(Value::as_object)
+                            .and_then(|err| err.get("message"))
+                            .and_then(Value::as_str)
+                    })
+                    .unwrap_or("")
+                    .to_string()
+            };
+            json!({ "ok": ok, "status": status, "data": data, "error": error })
+        }
+        Err(e) => json!({ "ok": false, "status": 0, "data": null, "error": e.to_string() }),
+    }
+}
+
+// -- session / entitlement ---------------------------------------------------
+
+fn session_from_auth_response(data: &Value, now: u64) -> Option<Value> {
+    let access = data
+        .get("access_token")
+        .and_then(Value::as_str)
+        .filter(|token| !token.is_empty())?;
+    let refresh = data.get("refresh_token").and_then(Value::as_str).unwrap_or("");
+    let expires_in = data
+        .get("expires_in")
+        .and_then(Value::as_f64)
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+        .unwrap_or(3600.0);
+    let expires_at = now.saturating_add((expires_in * 1000.0) as u64);
+    let user = data.get("user").cloned().unwrap_or(Value::Null);
+    Some(json!({
+        "access_token": access,
+        "refresh_token": refresh,
+        "expires_at": expires_at,
+        "user": user,
+    }))
+}
+
+fn ensure_fresh_session() -> Option<Value> {
+    // Refresh tokens rotate; two parallel refreshes would invalidate each other.
+    let _refresh_guard = REFRESH_LOCK.lock().ok();
+    let current = current_session()?;
+    let token = current.get("access_token").and_then(Value::as_str).unwrap_or("");
+    if token.is_empty() {
+        return None;
+    }
+    let now = now_ms();
+    let expires = current.get("expires_at").and_then(Value::as_u64).unwrap_or(0);
+    if expires > 0 && expires.saturating_sub(now) > 120_000 {
+        return Some(current);
+    }
+    let refresh = current.get("refresh_token").and_then(Value::as_str).unwrap_or("");
+    if refresh.is_empty() {
+        return Some(current);
+    }
+
+    let r = worker_request(
+        "/api/auth/app/refresh",
+        &json!({ "method": "POST", "body": { "refresh_token": refresh } }),
+    );
+    if r.get("ok").and_then(Value::as_bool) != Some(true) {
+        let status = r.get("status").and_then(Value::as_u64).unwrap_or(0);
+        // Only a real "token is dead" answer signs the user out.
+        if matches!(status, 400 | 401 | 403) {
+            clear_session();
+            return None;
+        }
+        return Some(current);
+    }
+    let Some(data) = r.get("data").and_then(|d| d.get("session")).and_then(Value::as_object) else {
+        return Some(current);
+    };
+    let data_value = Value::Object(data.clone());
+    let Some(mut next) = session_from_auth_response(&data_value, now) else {
+        return Some(current);
+    };
+    if let Some(map) = next.as_object_mut() {
+        if map.get("user").map(|u| u.is_null()).unwrap_or(true) {
+            if let Some(user) = current.get("user") {
+                map.insert("user".to_string(), user.clone());
+            }
+        }
+        if map.get("refresh_token").and_then(Value::as_str).unwrap_or("").is_empty() {
+            if let Some(token) = current.get("refresh_token") {
+                map.insert("refresh_token".to_string(), token.clone());
+            }
+        }
+    }
+    if save_session(&next) {
+        Some(next)
+    } else {
+        Some(current)
+    }
+}
+
+fn valid_device_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    let Some(first) = chars.next() else { return false };
+    if !first.is_ascii_alphanumeric() || !(6..=128).contains(&id.len()) {
+        return false;
+    }
+    id.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'))
+}
+
+fn safe_device_id(id: &str) -> String {
+    if valid_device_id(id) {
+        id.to_string()
+    } else {
+        machine_id::sha256_hex(id.as_bytes())
+    }
+}
+
+fn as_object_or(value: Option<&Value>, fallback: Value) -> Value {
+    match value {
+        Some(value) if value.is_object() => value.clone(),
+        _ => fallback,
+    }
+}
+
+fn as_array_or(value: Option<&Value>) -> Value {
+    match value {
+        Some(value) if value.is_array() => value.clone(),
+        _ => json!([]),
+    }
+}
+
+fn access_envelope() -> Value {
+    let Some(current) = ensure_fresh_session() else {
+        LAST_APPROVED.store(false, Ordering::Relaxed);
+        return json!({ "success": false, "approved": false, "error": "Not signed in." });
+    };
+    let Some(user) = current.get("user").filter(|user| user.is_object()) else {
+        LAST_APPROVED.store(false, Ordering::Relaxed);
+        return json!({ "success": false, "approved": false, "error": "Not signed in." });
+    };
+
+    let data_dir = crate::data_dir();
+    let device = machine_id::get_machine_id(Some(data_dir.as_path()));
+    let mut path = "/api/me/entitlement".to_string();
+    let mut headers = Map::new();
+    if !device.is_empty() {
+        path.push_str(&format!("?deviceId={}", safe_device_id(&device)));
+        headers.insert("X-Stonic-Device".to_string(), json!(device));
+    }
+    let token = current.get("access_token").and_then(Value::as_str).unwrap_or("");
+    let r = worker_request(
+        &path,
+        &json!({ "token": token, "headers": Value::Object(headers) }),
+    );
+    let ok = r.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let data = r.get("data").filter(|data| data.is_object());
+    let Some(ent) = data.filter(|_| ok) else {
+        LAST_APPROVED.store(false, Ordering::Relaxed);
+        let status = r.get("status").and_then(Value::as_u64).unwrap_or(0);
+        let why = if status == 401 {
+            "Please sign in again.".to_string()
+        } else if status == 0 {
+            "Could not reach the Fonix server.".to_string()
+        } else {
+            format!("Server said {status}.")
+        };
+        return json!({
+            "success": false,
+            "approved": false,
+            "error": format!("Could not check your plan. {why}"),
+        });
+    };
+
+    let approved = ent.get("approved").and_then(Value::as_bool) == Some(true);
+    LAST_APPROVED.store(approved, Ordering::Relaxed);
+    let plan = ent
+        .get("plan")
+        .and_then(Value::as_str)
+        .filter(|plan| !plan.is_empty())
+        .map(|plan| json!(plan))
+        .unwrap_or(Value::Null);
+    let status = ent
+        .get("status")
+        .and_then(Value::as_str)
+        .filter(|status| !status.is_empty())
+        .unwrap_or("none");
+    let period_end = ent.get("periodEnd").cloned().unwrap_or(Value::Null);
+    let email = ent
+        .get("email")
+        .and_then(Value::as_str)
+        .filter(|email| !email.is_empty())
+        .or_else(|| user.get("email").and_then(Value::as_str))
+        .unwrap_or("");
+    let byok = ent.get("byok").and_then(Value::as_bool).unwrap_or(true);
+    let cloud = as_object_or(
+        ent.get("cloud"),
+        json!({ "active": false, "includedWithLifetime": false, "lastPlan": null }),
+    );
+    let limits = match ent.get("limits") {
+        Some(value) if !value.is_null() => value.clone(),
+        _ => Value::Null,
+    };
+    let models = as_array_or(ent.get("models"));
+    let plans = as_array_or(ent.get("plans"));
+    let device = as_object_or(ent.get("device"), json!({ "current": true }));
+
+    json!({
+        "success": true,
+        "approved": approved,
+        "plan": plan,
+        "status": status,
+        "periodEnd": period_end,
+        "email": email,
+        "license": {
+            "plan": plan,
+            "status": status,
+            "periodEnd": period_end,
+            "includedWithLifetime": plan.as_str() == Some("lifetime"),
+            "byok": byok,
+        },
+        "cloud": cloud,
+        "limits": limits,
+        "models": models,
+        "plans": plans,
+        "device": device,
+    })
+}
+
+fn auth_get_stored() -> Value {
+    let Some(current) = current_session() else { return Value::Null };
+    let Some(user) = current.get("user").and_then(Value::as_object) else { return Value::Null };
+    let Some(email) = user.get("email").and_then(Value::as_str).filter(|email| !email.is_empty()) else {
+        return Value::Null;
+    };
+    let token = current.get("access_token").and_then(Value::as_str).unwrap_or("");
+    let refresh = current.get("refresh_token").and_then(Value::as_str).unwrap_or("");
+    json!({
+        "email": email,
+        "token": token,
+        "refreshToken": refresh,
+        "hasRefreshToken": !refresh.is_empty(),
+        "approved": LAST_APPROVED.load(Ordering::Relaxed),
+        "userId": user.get("id").cloned().unwrap_or(Value::Null),
+    })
+}
+
+fn auth_save(args: &[Value]) -> Value {
+    let mut current = current_session().unwrap_or_else(|| json!({}));
+    if let Some(payload) = args.first().and_then(Value::as_object) {
+        if let Some(map) = current.as_object_mut() {
+            for (key, value) in payload {
+                map.insert(key.clone(), value.clone());
+            }
+            if let Some(token) = payload.get("token").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+                map.insert("access_token".to_string(), json!(token));
+            }
+            if let Some(refresh) = payload
+                .get("refreshToken")
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+            {
+                map.insert("refresh_token".to_string(), json!(refresh));
+            }
+        }
+    }
+    save_session(&current);
+    json!({ "success": true })
+}
+
+fn non_empty_str(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+fn auth_get_profile() -> Value {
+    let Some(current) = current_session() else { return Value::Null };
+    let Some(user) = current.get("user").and_then(Value::as_object) else { return Value::Null };
+    let Some(email) = user.get("email").and_then(Value::as_str).filter(|email| !email.is_empty()) else {
+        return Value::Null;
+    };
+
+    let token = ensure_fresh_session()
+        .and_then(|session| session.get("access_token").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_else(|| current.get("access_token").and_then(Value::as_str).unwrap_or("").to_string());
+    let row = if user.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()).is_some() {
+        let r = worker_request("/api/me/profile", &json!({ "token": token }));
+        if r.get("ok").and_then(Value::as_bool) == Some(true) {
+            r.get("data")
+                .and_then(|data| data.get("profile"))
+                .filter(|profile| profile.is_object())
+                .cloned()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let profile = account_profile::profile_from_auth(&json!({ "email": email, "token": token }));
+    let meta = user.get("user_metadata").and_then(Value::as_object);
+    let name = row
+        .as_ref()
+        .and_then(|row| non_empty_str(row.get("display_name")).or_else(|| non_empty_str(row.get("full_name"))))
+        .or_else(|| meta.and_then(|meta| non_empty_str(meta.get("full_name")).or_else(|| non_empty_str(meta.get("name")))))
+        .or_else(|| non_empty_str(profile.get("name")));
+    let avatar_url = row
+        .as_ref()
+        .and_then(|row| non_empty_str(row.get("avatar_url")))
+        .or_else(|| non_empty_str(profile.get("avatarUrl")));
+
+    json!({ "email": email, "name": name, "avatarUrl": avatar_url })
+}
+
+// -- fonix:// deep link + single instance forwarding -------------------------
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_query_value(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                match (hex_value(bytes[i + 1]), hex_value(bytes[i + 2])) {
+                    (Some(high), Some(low)) => {
+                        out.push(high * 16 + low);
+                        i += 3;
+                    }
+                    _ => {
+                        out.push(bytes[i]);
+                        i += 1;
+                    }
+                }
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn is_fonix_url(text: &str) -> bool {
+    text.get(..8)
+        .map(|prefix| prefix.eq_ignore_ascii_case("fonix://"))
+        .unwrap_or(false)
+}
+
+fn parse_auth_deep_link(raw: &str) -> Option<(String, String)> {
+    let raw = raw.trim();
+    if !is_fonix_url(raw) {
+        return None;
+    }
+    let rest = &raw[8..];
+    let authority_end = rest.find(|c: char| matches!(c, '/' | '?' | '#')).unwrap_or(rest.len());
+    if !rest[..authority_end].eq_ignore_ascii_case("auth") {
+        return None;
+    }
+    let query = rest[authority_end..]
+        .split_once('?')
+        .map(|(_, query)| query)
+        .unwrap_or("")
+        .split('#')
+        .next()
+        .unwrap_or("");
+    let mut ticket = String::new();
+    let mut state = String::new();
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        match key {
+            "ticket" => ticket = decode_query_value(value),
+            "state" => state = decode_query_value(value),
+            _ => {}
+        }
+    }
+    Some((ticket, state))
+}
+
+pub fn find_deep_link(args: &[String]) -> Option<String> {
+    args.iter().find(|arg| is_fonix_url(arg.as_str())).cloned()
+}
+
+/// Register `fonix://` for the current user to this executable. Used for
+/// browser callbacks after Google sign-in.
+pub fn register_protocol() {
+    #[cfg(windows)]
+    {
+        const KEY: &str = r"HKCU\Software\Classes\fonix";
+        let Ok(exe) = std::env::current_exe() else { return };
+        let command = format!("\"{}\" \"%1\"", exe.to_string_lossy());
+        let command_key = format!("{KEY}\\shell\\open\\command");
+        let run = |args: &[&str]| {
+            let mut cmd = Command::new("reg.exe");
+            cmd.args(args);
+            crate::hide_console(&mut cmd);
+            let _ = cmd.output();
+        };
+        run(&["add", KEY, "/ve", "/d", "URL:fonix Protocol", "/f"]);
+        run(&["add", KEY, "/v", "URL Protocol", "/t", "REG_SZ", "/d", "", "/f"]);
+        run(&["add", command_key.as_str(), "/ve", "/d", command.as_str(), "/f"]);
+    }
+}
+
+pub fn forward_deep_link(url: &str, dir: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(dir.join(DEEP_LINK_PORT_FILE)) else { return false };
+    let Ok(port) = text.trim().parse::<u16>() else { return false };
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(800)) else { return false };
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+    let mut payload = url.as_bytes().to_vec();
+    payload.push(b'\n');
+    if stream.write_all(&payload).is_err() {
+        return false;
+    }
+    let _ = stream.flush();
+    true
+}
+
+pub fn start_deep_link_listener<F>(dir: &Path, on_url: F) -> Result<(), String>
+where
+    F: Fn(String) + Send + 'static,
+{
+    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    fs::write(dir.join(DEEP_LINK_PORT_FILE), port.to_string()).map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(1000)));
+            let mut buf = Vec::new();
+            let n = std::io::Read::by_ref(&mut stream)
+                .take(MAX_DEEP_LINK_LEN as u64 + 1)
+                .read_to_end(&mut buf)
+                .unwrap_or(0);
+            if n == 0 || n > MAX_DEEP_LINK_LEN {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&buf);
+            let url = text.trim();
+            if is_fonix_url(url) {
+                on_url(url.to_string());
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Handle a `fonix://auth?...` callback: validate state/expiry, exchange the
+/// one-time ticket + PKCE verifier for the device session, persist it and tell
+/// the UI.
+pub fn handle_deep_link(raw_url: &str, app: Option<AppHandle>) {
+    let Some((ticket, state)) = parse_auth_deep_link(raw_url) else { return };
+    let pending = PENDING_LOGIN
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take());
+    let Some(pending) = pending else { return };
+    if pending.expires < now_ms() || state.is_empty() || state != pending.state || ticket.is_empty() {
+        return;
+    }
+
+    let r = worker_request(
+        "/api/auth/app/exchange",
+        &json!({
+            "method": "POST",
+            "body": { "ticket": ticket, "verifier": pending.verifier },
+        }),
+    );
+    if r.get("ok").and_then(Value::as_bool) != Some(true) {
+        return;
+    }
+    let Some(session_data) = r.get("data").and_then(|d| d.get("session")).and_then(Value::as_object) else {
+        return;
+    };
+    let session_value = Value::Object(session_data.clone());
+    let Some(next) = session_from_auth_response(&session_value, now_ms()) else { return };
+    if !save_session(&next) {
+        return;
+    }
+
+    let user = next.get("user").cloned().unwrap_or_else(|| json!({}));
+    let email = user.get("email").and_then(Value::as_str).unwrap_or("");
+    let token = next.get("access_token").and_then(Value::as_str).unwrap_or("");
+    let refresh = next.get("refresh_token").and_then(Value::as_str).unwrap_or("");
+    // Best effort profile row sync, same as Electron's handleAuthDeepLink.
+    if !email.is_empty() && !token.is_empty() {
+        let meta = user.get("user_metadata").and_then(Value::as_object);
+        let name = meta
+            .and_then(|meta| {
+                non_empty_str(meta.get("full_name")).or_else(|| non_empty_str(meta.get("name")))
+            })
+            .unwrap_or_else(|| email.split('@').next().unwrap_or(email).to_string());
+        let _ = worker_request(
+            "/api/me/profile",
+            &json!({
+                "method": "PATCH",
+                "token": token,
+                "body": { "email": email, "display_name": name },
+            }),
+        );
+    }
+    if let Some(handle) = app {
+        let _ = handle.emit(
+            "auth-callback-received",
+            json!({ "email": email, "token": token, "refreshToken": refresh }),
+        );
+        if let Some(window) = handle.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,5 +1093,41 @@ mod tests {
         assert!(url.contains("&state="));
         assert_eq!(started["port"], 0);
         assert_eq!(stop_callback_server()["success"], true);
+    }
+
+    #[test]
+    fn deep_link_parses_only_fonix_auth_urls() {
+        let (ticket, state) =
+            parse_auth_deep_link("fonix://auth?ticket=a%2Bb&state=xyz_1").unwrap();
+        assert_eq!(ticket, "a+b");
+        assert_eq!(state, "xyz_1");
+        assert!(parse_auth_deep_link("https://auth?ticket=x").is_none());
+        assert!(parse_auth_deep_link("fonix://something-else?ticket=x").is_none());
+        assert_eq!(find_deep_link(&["exe".to_string(), "FONIX://auth?ticket=x".to_string()]).as_deref(), Some("FONIX://auth?ticket=x"));
+    }
+
+    #[test]
+    fn session_from_auth_response_keeps_tokens_and_expiry() {
+        let session = session_from_auth_response(
+            &json!({
+                "access_token": "fnxd_test",
+                "refresh_token": "fnxd_test",
+                "expires_in": 60,
+                "user": { "id": "u1", "email": "a@b.c" }
+            }),
+            1000,
+        )
+        .unwrap();
+        assert_eq!(session["access_token"], "fnxd_test");
+        assert_eq!(session["refresh_token"], "fnxd_test");
+        assert_eq!(session["expires_at"], 61000);
+        assert_eq!(session["user"]["email"], "a@b.c");
+        assert!(session_from_auth_response(&json!({}), 0).is_none());
+    }
+
+    #[test]
+    fn device_ids_match_worker_pattern_or_hash() {
+        assert_eq!(safe_device_id("abc123"), "abc123");
+        assert_eq!(safe_device_id("bad id"), machine_id::sha256_hex(b"bad id"));
     }
 }
