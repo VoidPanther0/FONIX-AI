@@ -197,6 +197,11 @@ impl WakeWordService {
         self.stop()
     }
 
+    /// The host could not launch the listener.
+    pub fn set_status_error(&mut self, message: &str) {
+        self.last_error = message.to_string();
+    }
+
     pub fn status(&self) -> Value {
         let state = self.state();
         json!({

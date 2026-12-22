@@ -45,6 +45,8 @@ pub struct PushToTalk {
     locked: bool,
     gesture: PttGesture,
     restarts: u32,
+    /// Host hook: (start, shortcut). Starts/stops the native hotkey listener.
+    helper_hook: Option<Box<dyn Fn(bool, &Value) + Send + Sync>>,
 }
 
 impl PushToTalk {
@@ -62,7 +64,23 @@ impl PushToTalk {
             locked: false,
             gesture: PttGesture::new(),
             restarts: 0,
+            helper_hook: None,
         }
+    }
+
+    /// The host provides the native hotkey listener (RegisterHotKey).
+    pub fn set_helper_hook(&mut self, hook: Box<dyn Fn(bool, &Value) + Send + Sync>) {
+        self.helper_hook = Some(hook);
+    }
+
+    /// When the gesture timers should next fire, if any.
+    pub fn next_deadline(&self) -> Option<u64> {
+        self.gesture.next_deadline()
+    }
+
+    /// The host sets status from the hotkey listener (ready / error).
+    pub fn set_status_external(&mut self, state: &str, error: Option<&str>) {
+        self.set_status(state, error);
     }
 
     pub fn mode(&self) -> &str {
@@ -178,13 +196,20 @@ impl PushToTalk {
     }
 
     fn start_helper(&mut self) {
-        // shortcut: the PowerShell + C# RegisterHotKey helper is not spawned,
-        // upgrade when a process backend is available.
-        self.set_status("error", Some("helper"));
+        let Some(hook) = &self.helper_hook else {
+            // shortcut: no native hotkey listener in this host.
+            self.set_status("error", Some("helper"));
+            return;
+        };
+        hook(true, &self.shortcut());
+        self.set_status("starting", None);
     }
 
     fn stop_helper(&mut self, keep_status: bool) {
         self.gesture.reset();
+        if let Some(hook) = &self.helper_hook {
+            hook(false, &Value::Null);
+        }
         if !keep_status {
             let state = if self.wanted() { "starting" } else { "off" };
             self.set_status(state, None);

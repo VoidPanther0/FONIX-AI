@@ -129,6 +129,18 @@ pub fn default_shortcut() -> Value {
     json!({ "code": "Backquote", "mods": [] })
 }
 
+/// Virtual key for a KeyboardEvent code (the helper's RegisterHotKey input).
+pub fn vk_for(code: &str) -> Option<KeyDef> {
+    key_table().get(code).copied()
+}
+
+/// Win32 modifier bits (MOD_ALT 1, MOD_CONTROL 2, MOD_SHIFT 4, MOD_WIN 8).
+pub fn mods_bits(mods: &Value) -> u32 {
+    mods.as_array()
+        .map(|list| list.iter().filter_map(|m| m.as_str()).filter_map(mod_bit).fold(0, |a, b| a | b))
+        .unwrap_or(0)
+}
+
 pub fn fallback_shortcut() -> Value {
     json!({ "code": "Space", "mods": ["ctrl"] })
 }

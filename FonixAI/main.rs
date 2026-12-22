@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -135,6 +135,17 @@ fn main() {
                     }
                 });
             }
+            // Push-to-talk: real prefs plus the native global hotkey listener.
+            {
+                let ptt_handle = handle.clone();
+                let mut ptt = ptt_lock();
+                ptt.set_helper_hook(Box::new(move |start, shortcut| {
+                    start_hotkey_listener(&ptt_handle, start, shortcut);
+                }));
+                ptt.set_window_present(true);
+            }
+            // Wake word listener: only when the user turned it on.
+            wake_sync(&handle);
             // main.js logs the Neon service status at startup.
             println!("[Fonix] Neon services: {}", services::neon::index::status());
             Ok(())
@@ -337,25 +348,28 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
             kv_write("load-history", json!([]));
             json!(true)
         }
-        "get-wake-word-enabled" => json!(kv_read("get-wake-word-enabled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)),
-        "set-wake-word-enabled" | "set-wake-word-name" => {
-            kv_write(channel, args.first().cloned().unwrap_or(Value::Null));
-            json!(true)
+        // ── wake word (services/wake_word.rs + the Python listener) ─────────
+        "get-wake-word-enabled" => json!(wake_lock().service.get_enabled()),
+        "set-wake-word-enabled" => {
+            let enabled = args.first().and_then(Value::as_bool).unwrap_or(false);
+            let value = wake_lock().service.set_enabled(enabled);
+            wake_sync(window.app_handle());
+            json!(value)
+        }
+        "set-wake-word-name" => {
+            let name = wake_lock().service.set_name(args.first());
+            wake_sync(window.app_handle());
+            json!(name)
         }
 
-        // ── push-to-talk (services/push-to-talk.js; UI reads `.shortcut.label`) ──
-        "ptt:get-state" => ptt_state(),
+        // ── push-to-talk (services/push_to_talk.rs + native RegisterHotKey) ──
+        "ptt:get-state" => ptt_lock().state(),
         "ptt:set-prefs" => {
             let patch = args.first().cloned().unwrap_or(json!({}));
-            if patch.is_object() {
-                kv_write("ptt-prefs", patch);
-            }
-            json!({ "ok": true, "state": ptt_state() })
+            ptt_lock().set_prefs(&patch)
         }
         "ptt:recording" => {
-            kv_write("ptt-recording", args.first().cloned().unwrap_or(json!(false)));
+            ptt_lock().set_recording(args.first().and_then(Value::as_bool).unwrap_or(false));
             json!({ "ok": true })
         }
 
@@ -466,6 +480,12 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
             kv_read(base).or_else(|| kv_read(other)).unwrap_or(Value::Null)
         }
 
+        // ── subagents (services/subagents.rs; needs the app handle to emit events) ──
+        other if other.starts_with("subagents:") => {
+            app_main::ipc::subagent_handlers::handle(other, args, window.app_handle())
+                .unwrap_or(Value::Null)
+        }
+
         // ── remote control (services/remote_control.rs) ─────────────────────
         "remote-control-start" | "remote-control-stop" | "remote-control-status" => {
             services::remote_control::handle(channel).unwrap_or(Value::Null)
@@ -558,22 +578,228 @@ fn gesture_state() -> Value {
     })
 }
 
-fn ptt_state() -> Value {
-    let prefs = kv_read("ptt-prefs").unwrap_or_else(|| json!({}));
-    let mode = prefs.get("mode").and_then(Value::as_str).unwrap_or("conversation");
-    let shortcut = prefs
-        .get("shortcut")
-        .filter(|v| v.is_object())
-        .cloned()
-        .unwrap_or_else(|| json!({ "code": "Backquote", "mods": [], "label": "`" }));
-    json!({
-        "mode": mode,
-        "shortcut": shortcut,
-        "defaultLabel": "`",
-        "defaultBlockedBy": null,
-        "supported": { "shortcut": cfg!(windows) },
-        "status": { "state": "off", "error": null },
+// ── push-to-talk: native global hotkey ─────────────────────────────────────
+
+static PTT: OnceLock<Mutex<services::push_to_talk::PushToTalk>> = OnceLock::new();
+static PTT_HOTKEY_STOP: OnceLock<Mutex<Option<std::sync::mpsc::Sender<()>>>> = OnceLock::new();
+
+fn ptt_lock() -> std::sync::MutexGuard<'static, services::push_to_talk::PushToTalk> {
+    PTT.get_or_init(|| Mutex::new(services::push_to_talk::PushToTalk::new(&data_dir())))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// Starts or stops the RegisterHotKey listener thread for the shortcut.
+fn start_hotkey_listener(app: &AppHandle, start: bool, shortcut: &Value) {
+    let slot = PTT_HOTKEY_STOP.get_or_init(|| Mutex::new(None));
+    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(tx) = slot.take() {
+        let _ = tx.send(());
+    }
+    if !start {
+        return;
+    }
+    let code = shortcut.get("code").and_then(Value::as_str).unwrap_or("Backquote").to_string();
+    let mods = shortcut.get("mods").cloned().unwrap_or(json!([]));
+    let (tx, rx) = std::sync::mpsc::channel();
+    *slot = Some(tx);
+    let app = app.clone();
+    std::thread::spawn(move || hotkey_loop(app, &code, &mods, rx));
+}
+
+fn emit_ptt_events(app: &AppHandle, events: Vec<Value>) {
+    for event in events {
+        let _ = app.emit("ptt:event", event);
+    }
+}
+
+#[cfg(windows)]
+fn hotkey_loop(app: AppHandle, code: &str, mods: &Value, stop: std::sync::mpsc::Receiver<()>) {
+    #[repr(C)]
+    struct Msg {
+        hwnd: isize,
+        message: u32,
+        w_param: usize,
+        l_param: isize,
+        time: u32,
+        pt_x: i32,
+        pt_y: i32,
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn RegisterHotKey(hwnd: isize, id: i32, modifiers: u32, vk: u32) -> i32;
+        fn UnregisterHotKey(hwnd: isize, id: i32) -> i32;
+        fn PeekMessageW(msg: *mut Msg, hwnd: isize, min: u32, max: u32, remove: u32) -> i32;
+    }
+    const WM_HOTKEY: u32 = 0x0312;
+    const PM_REMOVE: u32 = 1;
+
+    let Some(key) = services::push_to_talk_keys::vk_for(code) else {
+        ptt_lock().on_helper_message(&json!({ "ev": "ready", "ok": 0, "error": 1 }));
+        return;
+    };
+    let modifiers = services::push_to_talk_keys::mods_bits(mods);
+    let registered = unsafe { RegisterHotKey(0, 1, modifiers, key.vk) } != 0;
+    {
+        let mut ptt = ptt_lock();
+        if registered {
+            // Windows' default repeat values; the JS helper read the real ones.
+            ptt.on_helper_message(&json!({ "ev": "ready", "ok": 1, "delay": 500, "interval": 33 }));
+        } else {
+            ptt.on_helper_message(&json!({
+                "ev": "ready",
+                "ok": 0,
+                "error": services::push_to_talk::ERROR_HOTKEY_TAKEN,
+            }));
+        }
+    }
+    if !registered {
+        return;
+    }
+    loop {
+        let mut raw = std::mem::MaybeUninit::<Msg>::zeroed();
+        unsafe {
+            while PeekMessageW(raw.as_mut_ptr(), 0, 0, 0, PM_REMOVE) != 0 {
+                let msg = raw.assume_init();
+                if msg.message == WM_HOTKEY {
+                    let events = ptt_lock().gesture_hotkey(now_ms() as u64);
+                    emit_ptt_events(&app, events);
+                }
+                raw = std::mem::MaybeUninit::zeroed();
+            }
+        }
+        if stop.try_recv().is_ok() {
+            break;
+        }
+        {
+            let mut ptt = ptt_lock();
+            if ptt.next_deadline().is_some() {
+                let events = ptt.gesture_tick(now_ms() as u64);
+                drop(ptt);
+                emit_ptt_events(&app, events);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    unsafe { UnregisterHotKey(0, 1) };
+}
+
+#[cfg(not(windows))]
+fn hotkey_loop(_app: AppHandle, _code: &str, _mods: &Value, _stop: std::sync::mpsc::Receiver<()>) {}
+
+// ── wake word: the Python listener ─────────────────────────────────────────
+
+pub struct WakeWordHost {
+    pub service: services::wake_word::WakeWordService,
+    child: Option<std::process::Child>,
+}
+
+static WAKE: OnceLock<Mutex<WakeWordHost>> = OnceLock::new();
+
+fn wake_lock() -> std::sync::MutexGuard<'static, WakeWordHost> {
+    WAKE.get_or_init(|| {
+        Mutex::new(WakeWordHost {
+            service: services::wake_word::WakeWordService::new(&data_dir()),
+            child: None,
+        })
     })
+    .lock()
+    .unwrap_or_else(|e| e.into_inner())
+}
+
+fn emit_wake_status(app: &AppHandle) {
+    let mut host = wake_lock();
+    let mut status = host.service.status();
+    status["running"] = json!(host.child.is_some());
+    drop(host);
+    let _ = app.emit("wake-word-status", status);
+}
+
+/// (Re)starts or stops the listener to match the saved settings.
+fn wake_sync(app: &AppHandle) {
+    let mut host = wake_lock();
+    if let Some(mut child) = host.child.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let state = host.service.state();
+    if !state.enabled {
+        host.service.stop();
+        drop(host);
+        emit_wake_status(app);
+        return;
+    }
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap_or(Path::new("."));
+    let paths = services::voice_runtime::RuntimePaths {
+        resources_dir: None,
+        repo_root,
+        python_runtime_root: None,
+        packaged: false,
+    };
+    let launch = services::voice_runtime::resolve_launch(&paths);
+    // shortcut: the bundled venv's pyvenv.cfg relocation is not ported, so the
+    // self-contained embedded Python (which ships the voice deps) is the
+    // fallback; upgrade when relocation is wired.
+    let embedded = repo_root.join("resources").join("python-embedded").join("python.exe");
+    let python = launch.python.clone().or_else(|| embedded.exists().then_some(embedded));
+    let Some(python) = python else {
+        // Shortcut: no restart backoff; the status shows why it is not running.
+        host.service.set_status_error("Python runtime not found for wake word");
+        drop(host);
+        emit_wake_status(app);
+        return;
+    };
+    let script = repo_root.join("resources").join("wake_word_bg.py");
+    let mut cmd = std::process::Command::new(python);
+    cmd.arg(&script).arg("--name").arg(&state.name);
+    if let Some(env) = launch.env.as_object() {
+        for (key, value) in env {
+            if let Some(value) = value.as_str() {
+                cmd.env(key, value);
+            }
+        }
+    }
+    cmd.env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let spawned = cmd.spawn();
+    let Ok(mut child) = spawned else {
+        host.service.set_status_error("Could not start the wake word listener");
+        drop(host);
+        emit_wake_status(app);
+        return;
+    };
+    let stdout = child.stdout.take();
+    host.service.set_status_error("");
+    host.child = Some(child);
+    drop(host);
+    let reader_app = app.clone();
+    if let Some(stdout) = stdout {
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+                let event = wake_lock().service.handle_line(&line);
+                if let Some(event) = event {
+                    match event {
+                        services::wake_word::WakeEvent::Detected { text, command, at } => {
+                            let _ = reader_app
+                                .emit("wake-word-detected", json!({ "text": text, "command": command, "at": at }));
+                        }
+                        services::wake_word::WakeEvent::Error(_)
+                        | services::wake_word::WakeEvent::Info(_) => emit_wake_status(&reader_app),
+                    }
+                }
+            }
+        });
+    }
+    emit_wake_status(app);
 }
 
 // ── paths ────────────────────────────────────────────────────────────────────

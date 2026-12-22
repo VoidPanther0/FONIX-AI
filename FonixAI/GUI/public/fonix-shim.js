@@ -368,6 +368,11 @@
       "stonic-access-refreshed",
       "stonic-license-changed",
       "startup:launch",
+      "subagent:event",
+      "ptt:event",
+      "ptt:state",
+      "wake-word-status",
+      "wake-word-detected",
       "update-status",
       "update-log",
     ]) {

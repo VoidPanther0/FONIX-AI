@@ -609,15 +609,15 @@ pub struct FetchReply {
 }
 
 /// The HTTP transport, injected so the manager stays testable without a client.
-pub type Fetcher = Box<dyn Fn(&str, &Value, &Value) -> Result<FetchReply, String>>;
+pub type Fetcher = Box<dyn Fn(&str, &Value, &Value) -> Result<FetchReply, String> + Send + Sync>;
 
 pub struct SubagentManagerOptions {
     pub data_dir: PathBuf,
-    pub get_keys: Box<dyn Fn() -> Value>,
-    pub emit: Box<dyn Fn(Value)>,
-    pub log: Box<dyn Fn(String)>,
+    pub get_keys: Box<dyn Fn() -> Value + Send + Sync>,
+    pub emit: Box<dyn Fn(Value) + Send + Sync>,
+    pub log: Box<dyn Fn(String) + Send + Sync>,
     pub fetcher: Option<Fetcher>,
-    pub now: Box<dyn Fn() -> i64>,
+    pub now: Box<dyn Fn() -> i64 + Send + Sync>,
     pub default_profiles: Option<Value>,
 }
 
@@ -649,11 +649,11 @@ struct ActiveRun {
 pub struct SubagentManager {
     state_path: PathBuf,
     state: Value,
-    get_keys: Box<dyn Fn() -> Value>,
-    emit: Box<dyn Fn(Value)>,
-    log: Box<dyn Fn(String)>,
+    get_keys: Box<dyn Fn() -> Value + Send + Sync>,
+    emit: Box<dyn Fn(Value) + Send + Sync>,
+    log: Box<dyn Fn(String) + Send + Sync>,
     fetcher: Option<Fetcher>,
-    now: Box<dyn Fn() -> i64>,
+    now: Box<dyn Fn() -> i64 + Send + Sync>,
     active_runs: HashMap<String, ActiveRun>,
     active_order: Vec<String>,
     runs_by_id: HashMap<String, Value>,
