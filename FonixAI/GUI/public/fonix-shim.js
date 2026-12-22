@@ -332,6 +332,9 @@
 
   const listeners = new Map();
     let media = null;
+  // Last page zoom the UI asked for (Electron's webContents zoom). The real
+  // zoom is applied by the host; this is only what getZoomFactor reports.
+  let zoom = 1;
   const tauriInvoke = window.__TAURI__?.core?.invoke;
 
   // Desktop app: no browser right-click menu.
@@ -467,9 +470,16 @@
     onUpdateLog: (cb) => on("update-log", cb),
     installUpdate: () => invoke("install-update"),
     checkForUpdates: () => invoke("check-for-updates"),
-    // UI must stay at 100%: CSS zoom breaks the dashboard layout on 1366x768 screens.
-    setZoomFactor: () => {},
-    getZoomFactor: () => 1,
+    // Page zoom (Electron webContents.setZoomFactor): the UI fits itself to the
+    // screen. The host applies it to the webview so the layout reflows, unlike
+    // CSS zoom which just scales the rendered page.
+    setZoomFactor: (factor) => {
+      const value = Number(factor);
+      if (!Number.isFinite(value) || value <= 0) return;
+      zoom = value;
+      if (tauriInvoke) tauriInvoke("ipc", { channel: "window:set-zoom", args: [value] }).catch(() => {});
+    },
+    getZoomFactor: () => zoom,
     launch,
   };
 })();

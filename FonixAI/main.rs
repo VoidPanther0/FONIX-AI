@@ -188,6 +188,15 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
 
         // ── window ──────────────────────────────────────────────────────────
         "window-control" => window_control(window, args),
+        // Page zoom, like Electron's webContents.setZoomFactor: the UI scales
+        // itself to the screen size (it is designed at ~1920px wide).
+        "window:set-zoom" => {
+            let factor = args.first().and_then(Value::as_f64).unwrap_or(1.0).clamp(0.25, 3.0);
+            match window.set_zoom(factor) {
+                Ok(()) => json!(factor),
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            }
+        }
         "minimize-window" => {
             let _ = window.minimize();
             json!({ "success": true })
