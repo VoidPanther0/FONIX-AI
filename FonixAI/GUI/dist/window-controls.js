@@ -58,44 +58,8 @@
     document.body.appendChild(bar);
   }
 
-  // The FONIX | <name> header comes from the compiled React bundle and its class
-  // names are not stable, so it is found by its visible text and scaled up.
-  // shortcut: text match, move this into the real header component if located.
-  const TITLE_ZOOM = 1.25;
-
-  function boostTitleBar() {
-    for (const node of document.querySelectorAll("body *")) {
-      if (node.children.length) continue;
-      const text = (node.textContent || "").trim().toLowerCase();
-      if (text !== "fonix" && !text.startsWith("fonix |") && !text.startsWith("fonix|")) continue;
-      const rect = node.getBoundingClientRect();
-      if (rect.height === 0 || rect.top > 64) continue;
-      const bar = node.parentElement;
-      if (!bar || bar.dataset.fxBoosted) continue;
-      bar.dataset.fxBoosted = "1";
-      bar.style.zoom = String(TITLE_ZOOM);
-      return;
-    }
-  }
-
-  // Re-apply when a screen remounts, without reacting to our own zoom change.
-  function watch() {
-    let queued = false;
-    const observer = new MutationObserver(() => {
-      if (queued) return;
-      queued = true;
-      requestAnimationFrame(() => {
-        queued = false;
-        boostTitleBar();
-      });
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-  }
-
   function start() {
     mount();
-    boostTitleBar();
-    watch();
   }
 
   if (document.readyState === "loading") {
