@@ -498,6 +498,18 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
                 .unwrap_or(Value::Null)
         }
 
+        // ── routines (services/routines.rs; emits routines:event) ──────────
+        other if other.starts_with("routines:") => {
+            app_main::ipc::routine_handlers::handle_with_app(other, args, window.app_handle())
+                .unwrap_or(Value::Null)
+        }
+
+        // ── computer use (services/computer_manager.rs; emits computer:event) ──
+        other if other.starts_with("computer:") => {
+            app_main::ipc::computer_handlers::handle_with_app(other, args, window.app_handle())
+                .unwrap_or(Value::Null)
+        }
+
         // ── remote control (services/remote_control.rs) ─────────────────────
         "remote-control-start" | "remote-control-stop" | "remote-control-status" => {
             services::remote_control::handle(channel).unwrap_or(Value::Null)
@@ -1709,6 +1721,7 @@ fn shutdown_services() {
         store.flush_sync();
     }
     services::remote_control::stop_remote_control();
+    app_main::ipc::computer_handlers::shutdown();
     services::neon::index::shutdown();
 }
 

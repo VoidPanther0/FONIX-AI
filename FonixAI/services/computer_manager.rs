@@ -186,7 +186,7 @@ pub struct ComputerManager {
     result_order: VecDeque<String>,
     events: Vec<Value>,
     runtime: Runtime,
-    byok_provider: Option<Box<dyn ByokProvider>>,
+    byok_provider: Option<Box<dyn ByokProvider + Send>>,
     mode: String, // "cloud" | "byok"
     byok_key: Option<String>,
     cloud_base_url: Option<String>,
@@ -317,7 +317,7 @@ impl ComputerManager {
         json!({ "ok": true, "changed": true })
     }
 
-    pub fn set_byok_provider(&mut self, provider: Option<Box<dyn ByokProvider>>) {
+    pub fn set_byok_provider(&mut self, provider: Option<Box<dyn ByokProvider + Send>>) {
         self.byok_provider = provider;
     }
 

@@ -558,10 +558,10 @@ impl RoutineHost for NoHost {
 
 pub struct RoutineEngineOptions {
     pub file_path: PathBuf,
-    pub host: Box<dyn RoutineHost>,
-    pub clock: Option<Box<dyn Fn() -> i64>>,
+    pub host: Box<dyn RoutineHost + Send>,
+    pub clock: Option<Box<dyn Fn() -> i64 + Send>>,
     pub tick_ms: Option<u64>,
-    pub log: Option<Box<dyn Fn(String)>>,
+    pub log: Option<Box<dyn Fn(String) + Send>>,
     pub autostart: bool,
 }
 
@@ -606,10 +606,10 @@ fn new_id() -> String {
 pub struct RoutineEngine {
     file_path: PathBuf,
     doc: Value,
-    host: Box<dyn RoutineHost>,
-    clock: Box<dyn Fn() -> i64>,
+    host: Box<dyn RoutineHost + Send>,
+    clock: Box<dyn Fn() -> i64 + Send>,
     tick_ms: u64,
-    log: Box<dyn Fn(String)>,
+    log: Box<dyn Fn(String) + Send>,
     firing_routine: Option<Value>,
     started: bool,
     stopped: bool,
@@ -1201,8 +1201,8 @@ fn is_plain_object(value: Option<&Value>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::{Cell, RefCell};
-    use std::rc::Rc;
+    use std::sync::atomic::AtomicI64;
+    use std::sync::{Arc, Mutex};
 
     fn local(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> i64 {
         local_ms(year, month - 1, day, hour, minute, second)
@@ -1216,13 +1216,13 @@ mod tests {
     }
 
     struct TestHost {
-        said: Rc<RefCell<Vec<String>>>,
+        said: Arc<Mutex<Vec<String>>>,
         ready: bool,
         idle: f64,
     }
 
     impl TestHost {
-        fn new(said: Rc<RefCell<Vec<String>>>) -> Self {
+        fn new(said: Arc<Mutex<Vec<String>>>) -> Self {
             Self { said, ready: true, idle: 999.0 }
         }
     }
@@ -1233,7 +1233,7 @@ mod tests {
                 "ready" => Ok(Some(json!(self.ready))),
                 "idleSeconds" => Ok(Some(json!(self.idle))),
                 "say" => {
-                    self.said.borrow_mut().push(args.first().map(|v| v.as_str().unwrap_or("").to_string()).unwrap_or_default());
+                    self.said.lock().unwrap().push(args.first().map(|v| v.as_str().unwrap_or("").to_string()).unwrap_or_default());
                     Ok(Some(Value::Null))
                 }
                 "log" => Ok(Some(Value::Null)),
@@ -1242,12 +1242,12 @@ mod tests {
         }
     }
 
-    fn engine(file: &Path, host: TestHost, now: Rc<Cell<i64>>) -> RoutineEngine {
+    fn engine(file: &Path, host: TestHost, now: Arc<AtomicI64>) -> RoutineEngine {
         let clock_now = now.clone();
         create_routine_engine(RoutineEngineOptions {
             file_path: file.to_path_buf(),
             host: Box::new(host),
-            clock: Some(Box::new(move || clock_now.get())),
+            clock: Some(Box::new(move || clock_now.load(Ordering::SeqCst))),
             tick_ms: None,
             log: None,
             autostart: false,
@@ -1336,8 +1336,8 @@ mod tests {
     #[test]
     fn quiet_hours_handle_a_window_across_midnight() {
         let file = temp_file("quiet");
-        let now = Rc::new(Cell::new(local(2026, 1, 5, 8, 0, 0)));
-        let said = Rc::new(RefCell::new(Vec::new()));
+        let now = Arc::new(AtomicI64::new(local(2026, 1, 5, 8, 0, 0)));
+        let said = Arc::new(Mutex::new(Vec::new()));
         let mut engine = engine(&file, TestHost::new(said), now);
         assert_eq!(engine.set_quiet_hours(&json!("23:00 - 07:00")).unwrap(), "23:00-07:00");
         assert!(engine.in_quiet(local(2026, 1, 5, 23, 0, 0)));
@@ -1358,8 +1358,8 @@ mod tests {
     #[test]
     fn an_interval_routine_fires_on_the_clock_and_advances() {
         let file = temp_file("interval");
-        let now = Rc::new(Cell::new(local(2026, 1, 5, 8, 0, 0)));
-        let said = Rc::new(RefCell::new(Vec::new()));
+        let now = Arc::new(AtomicI64::new(local(2026, 1, 5, 8, 0, 0)));
+        let said = Arc::new(Mutex::new(Vec::new()));
         let mut engine = engine(&file, TestHost::new(said.clone()), now.clone());
         let routine = engine
             .add(&json!({
@@ -1371,13 +1371,13 @@ mod tests {
             .unwrap();
         assert_eq!(routine["next_ts"], local(2026, 1, 5, 8, 30, 0));
 
-        now.set(local(2026, 1, 5, 8, 29, 0));
+        now.store(local(2026, 1, 5, 8, 29, 0), Ordering::SeqCst);
         engine.tick().unwrap();
-        assert!(said.borrow().is_empty());
+        assert!(said.lock().unwrap().is_empty());
 
-        now.set(local(2026, 1, 5, 8, 30, 0));
+        now.store(local(2026, 1, 5, 8, 30, 0), Ordering::SeqCst);
         engine.tick().unwrap();
-        assert_eq!(*said.borrow(), vec!["Drink water".to_string()]);
+        assert_eq!(*said.lock().unwrap(), vec!["Drink water".to_string()]);
         let stored = engine.get(routine["id"].as_str().unwrap_or(""));
         assert_eq!(stored["next_ts"], local(2026, 1, 5, 9, 0, 0));
         assert_eq!(stored["runs"], 1);
@@ -1388,7 +1388,7 @@ mod tests {
         let reopened = create_routine_engine(RoutineEngineOptions {
             file_path: file.clone(),
             host: Box::new(TestHost::new(said)),
-            clock: Some(Box::new(move || reopened_now.get())),
+            clock: Some(Box::new(move || reopened_now.load(Ordering::SeqCst))),
             tick_ms: None,
             log: None,
             autostart: false,
@@ -1402,8 +1402,8 @@ mod tests {
     #[test]
     fn quiet_hours_hold_back_a_quiet_routine_and_advance_it() {
         let file = temp_file("hold");
-        let now = Rc::new(Cell::new(local(2026, 1, 5, 8, 0, 0)));
-        let said = Rc::new(RefCell::new(Vec::new()));
+        let now = Arc::new(AtomicI64::new(local(2026, 1, 5, 8, 0, 0)));
+        let said = Arc::new(Mutex::new(Vec::new()));
         let mut engine = engine(&file, TestHost::new(said.clone()), now.clone());
         engine.set_quiet_hours(&json!("08:00-09:00")).unwrap();
         let routine = engine
@@ -1414,33 +1414,33 @@ mod tests {
                 "trigger": { "type": "time", "rule": { "type": "interval", "minutes": 30, "start": "08:00", "end": "23:00", "days": ALL_DAYS } },
             }))
             .unwrap();
-        now.set(local(2026, 1, 5, 8, 30, 0));
+        now.store(local(2026, 1, 5, 8, 30, 0), Ordering::SeqCst);
         engine.tick().unwrap();
-        assert!(said.borrow().is_empty());
+        assert!(said.lock().unwrap().is_empty());
         let stored = engine.get(routine["id"].as_str().unwrap_or(""));
         assert_eq!(stored["last_result"], "skipped: held back by quiet hours");
         assert_eq!(stored["next_ts"], local(2026, 1, 5, 9, 0, 0));
 
-        now.set(local(2026, 1, 5, 9, 0, 0));
+        now.store(local(2026, 1, 5, 9, 0, 0), Ordering::SeqCst);
         engine.tick().unwrap();
-        assert_eq!(*said.borrow(), vec!["Check in".to_string()]);
+        assert_eq!(*said.lock().unwrap(), vec!["Check in".to_string()]);
         let _ = fs::remove_dir_all(file.parent().unwrap());
     }
 
     #[test]
     fn a_one_off_removes_itself_after_firing() {
         let file = temp_file("once");
-        let now = Rc::new(Cell::new(local(2026, 1, 5, 8, 0, 0)));
-        let said = Rc::new(RefCell::new(Vec::new()));
+        let now = Arc::new(AtomicI64::new(local(2026, 1, 5, 8, 0, 0)));
+        let said = Arc::new(Mutex::new(Vec::new()));
         let mut engine = engine(&file, TestHost::new(said.clone()), now.clone());
-        let at = now.get() + 60_000;
+        let at = now.load(Ordering::SeqCst) + 60_000;
         let routine = engine
             .add(&json!({ "kind": "say", "text": "Ping", "trigger": { "type": "time", "rule": { "type": "once", "at_ts": at } } }))
             .unwrap();
         assert_eq!(engine.list().len(), 1);
-        now.set(at);
+        now.store(at, Ordering::SeqCst);
         engine.tick().unwrap();
-        assert_eq!(*said.borrow(), vec!["Ping".to_string()]);
+        assert_eq!(*said.lock().unwrap(), vec!["Ping".to_string()]);
         assert_eq!(engine.list().len(), 0);
         assert!(engine.get(routine["id"].as_str().unwrap_or("")).is_null());
         let _ = fs::remove_dir_all(file.parent().unwrap());
@@ -1449,51 +1449,51 @@ mod tests {
     #[test]
     fn a_startup_routine_fires_once_when_the_session_starts_awake() {
         let file = temp_file("startup");
-        let now = Rc::new(Cell::new(local(2026, 1, 5, 8, 0, 0)));
-        let said = Rc::new(RefCell::new(Vec::new()));
+        let now = Arc::new(AtomicI64::new(local(2026, 1, 5, 8, 0, 0)));
+        let said = Arc::new(Mutex::new(Vec::new()));
         let mut engine = engine(&file, TestHost::new(said.clone()), now.clone());
         engine.add(&json!({ "kind": "say", "text": "Good morning", "trigger": { "type": "startup" } })).unwrap();
         engine.tick().unwrap();
-        assert!(said.borrow().is_empty());
+        assert!(said.lock().unwrap().is_empty());
 
         engine.session_started(true);
-        now.set(now.get() + 1000);
+        now.store(now.load(Ordering::SeqCst) + 1000, Ordering::SeqCst);
         engine.tick().unwrap();
-        assert_eq!(*said.borrow(), vec!["Good morning".to_string()]);
+        assert_eq!(*said.lock().unwrap(), vec!["Good morning".to_string()]);
 
-        now.set(now.get() + 60_000);
+        now.store(now.load(Ordering::SeqCst) + 60_000, Ordering::SeqCst);
         engine.tick().unwrap();
-        assert_eq!(*said.borrow(), vec!["Good morning".to_string()]);
+        assert_eq!(*said.lock().unwrap(), vec!["Good morning".to_string()]);
         let _ = fs::remove_dir_all(file.parent().unwrap());
     }
 
     #[test]
     fn an_idle_routine_respects_its_cooldown() {
         let file = temp_file("idle");
-        let now = Rc::new(Cell::new(local(2026, 1, 5, 8, 0, 0)));
-        let said = Rc::new(RefCell::new(Vec::new()));
+        let now = Arc::new(AtomicI64::new(local(2026, 1, 5, 8, 0, 0)));
+        let said = Arc::new(Mutex::new(Vec::new()));
         let host = TestHost { said: said.clone(), ready: true, idle: 20.0 * 60.0 };
         let mut engine = engine(&file, host, now.clone());
         engine.add(&json!({ "kind": "say", "text": "Still there?", "trigger": { "type": "idle", "minutes": 15, "cooldown": 30 } })).unwrap();
 
         engine.tick().unwrap();
-        assert_eq!(*said.borrow(), vec!["Still there?".to_string()]);
+        assert_eq!(*said.lock().unwrap(), vec!["Still there?".to_string()]);
 
-        now.set(now.get() + 10 * 60 * 1000);
+        now.store(now.load(Ordering::SeqCst) + 10 * 60 * 1000, Ordering::SeqCst);
         engine.tick().unwrap();
-        assert_eq!(*said.borrow(), vec!["Still there?".to_string()]);
+        assert_eq!(*said.lock().unwrap(), vec!["Still there?".to_string()]);
 
-        now.set(now.get() + 21 * 60 * 1000);
+        now.store(now.load(Ordering::SeqCst) + 21 * 60 * 1000, Ordering::SeqCst);
         engine.tick().unwrap();
-        assert_eq!(*said.borrow(), vec!["Still there?".to_string(), "Still there?".to_string()]);
+        assert_eq!(*said.lock().unwrap(), vec!["Still there?".to_string(), "Still there?".to_string()]);
         let _ = fs::remove_dir_all(file.parent().unwrap());
     }
 
     #[test]
     fn add_update_remove_round_trip() {
         let file = temp_file("crud");
-        let now = Rc::new(Cell::new(local(2026, 1, 5, 8, 0, 0)));
-        let said = Rc::new(RefCell::new(Vec::new()));
+        let now = Arc::new(AtomicI64::new(local(2026, 1, 5, 8, 0, 0)));
+        let said = Arc::new(Mutex::new(Vec::new()));
         let mut engine = engine(&file, TestHost::new(said), now);
         assert!(engine.add(&json!({ "kind": "nope", "text": "x" })).is_err());
         assert!(engine.add(&json!({ "kind": "say", "text": "  " })).is_err());
