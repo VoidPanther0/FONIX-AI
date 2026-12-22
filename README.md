@@ -14,6 +14,7 @@ Tauri 2 window plus one IPC dispatcher: the renderer keeps calling
   - `config/` - update signing key
   - `GUI/` - Vite/React frontend (formerly `ui/`); `GUI/dist/` is the built renderer
 - `src-tauri/` - the Tauri crate: `Cargo.toml`, `build.rs`, `tauri.conf.json`, `capabilities/`, `icons/`, `.cargo/`
+- `resources/` - bundled runtimes and assets ported 1:1 from FONIX-GEN1: `computer-runtime/`, `python-runtime/`, `python-embedded/`, `voice-runtime/`, `stonic-computer/`, `stonic-voice/`, `public/`, `videos/`, `app-update.yml`, `elevate.exe`, `swap-helper.exe`, `wake_word_bg.py`, `stonic-gen3.marker`. `claude.exe` (326 MB) is stored with Git LFS (`.gitattributes`).
 
 ## Build
 
