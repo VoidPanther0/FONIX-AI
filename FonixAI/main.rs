@@ -1927,7 +1927,13 @@ fn media_protocol_response(
     app: &AppHandle,
     request: &tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<Vec<u8>> {
-    let media_dir = app.path().resource_dir().unwrap_or_default().join("videos");
+    // Packaged: <resources>/videos next to the exe. Development: the repo's
+    // resources/videos (the exe runs from D:/fonix-target/debug).
+    let mut media_dir = app.path().resource_dir().unwrap_or_default().join("videos");
+    if !media_dir.is_dir() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap_or(Path::new("."));
+        media_dir = repo.join("resources").join("videos");
+    }
     let raw = request.uri().to_string();
     // WebView2 exposes custom schemes as http://stonic-media.localhost/...
     let mapped = match raw.parse::<tauri::Url>() {
