@@ -1,17 +1,18 @@
 // Port of FONIX-GEN1/Fonix/services/memory/db.js.
 //
-// The Memory Core file: paths, backup listing / mirroring / pruning and when a
-// backup is due. All of that is plain filesystem work and is fully ported.
-// Not ported: opening SQLite (`better-sqlite3` is an Electron native addon and
-// this crate has no SQLite driver), so `open_memory_db` reports it honestly,
-// and `verify_backup` / `backup_now` cannot inspect or copy a live database.
+// The Memory Core file: opening SQLite (rusqlite, bundled), pragmas, the
+// pre-migration copy, health check, closing and backups. File listing /
+// mirroring / pruning is the same filesystem work as the JS.
 //
 // Backup names: memory-<YYYYMMDD>-<HHMMSS>.db (calendar math is UTC here).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
+
+use crate::services::memory::schema::{self, MigrateResult};
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
 /// Same as config.js BACKUP.minIntervalMs (kept local: this file compiles alone).
@@ -144,37 +145,111 @@ pub fn list_backups(base_dir: &Path) -> Vec<Backup> {
 
 // ── Driver ────────────────────────────────────────────────────────────────
 
-/// No native SQLite driver is linked into this build.
+/// rusqlite is linked into this build, so the driver is always there.
 pub fn load_driver() -> bool {
-    false
+    true
 }
 
 pub fn get_driver_error() -> &'static str {
-    "SQLite driver (better-sqlite3) is not available in this build"
+    ""
+}
+
+/// One open SQLite connection to the memory database.
+pub struct MemoryDb {
+    pub conn: Connection,
+}
+
+impl MemoryDb {
+    fn tune(conn: &Connection) -> rusqlite::Result<()> {
+        // WAL: readers do not block the writer, and a crash leaves the file sane.
+        conn.execute_batch(
+            "pragma journal_mode = WAL;
+             pragma synchronous = NORMAL;
+             pragma foreign_keys = ON;
+             pragma busy_timeout = 5000;",
+        )
+    }
+
+    pub fn open_file(file: &Path) -> Result<Self, String> {
+        let conn = Connection::open(file).map_err(|e| e.to_string())?;
+        Self::tune(&conn).map_err(|e| e.to_string())?;
+        Ok(Self { conn })
+    }
+
+    pub fn open_readonly(file: &Path) -> Result<Self, String> {
+        let conn = Connection::open_with_flags(
+            file,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| e.to_string())?;
+        conn.busy_timeout(std::time::Duration::from_millis(5000)).map_err(|e| e.to_string())?;
+        Ok(Self { conn })
+    }
+
+    /// `pragma quick_check` = "ok".
+    pub fn quick_check(&self) -> bool {
+        self.conn
+            .query_row("pragma quick_check", [], |row| row.get::<_, String>(0))
+            .map(|answer| answer == "ok")
+            .unwrap_or(false)
+    }
+
+    pub fn user_version(&self) -> i64 {
+        self.conn.query_row("pragma user_version", [], |row| row.get(0)).unwrap_or(0)
+    }
+
+    /// A complete, single-file copy of the live database (WAL included).
+    pub fn backup_to(&self, file: &Path) -> Result<u64, String> {
+        let quoted = file.to_string_lossy().replace('\'', "''");
+        self.conn.execute_batch(&format!("vacuum into '{quoted}'")).map_err(|e| e.to_string())?;
+        Ok(fs::metadata(file).map(|m| m.len()).unwrap_or(0))
+    }
+
+    /// Flushes the WAL into the main file and closes.
+    pub fn close(self) {
+        let _ = self.conn.execute_batch("pragma wal_checkpoint(TRUNCATE)");
+        drop(self.conn);
+    }
 }
 
 pub struct OpenedMemoryDb {
+    pub db: MemoryDb,
     pub file: PathBuf,
-    pub migrated: Value,
+    pub migrated: MigrateResult,
     pub pre_migration_backup: Option<PathBuf>,
 }
 
-/// Opens the database and migrates it. Not ported: needs SQLite.
-pub fn open_memory_db(base_dir: &Path, _now: i64) -> Result<OpenedMemoryDb, String> {
-    Err(format!(
-        "Memory database driver did not load: {} (folder: {})",
-        get_driver_error(),
-        memory_dir(base_dir).to_string_lossy()
-    ))
+/// Opens the database and migrates it to the current schema.
+pub fn open_memory_db(base_dir: &Path, now: i64) -> Result<OpenedMemoryDb, String> {
+    fs::create_dir_all(memory_dir(base_dir)).map_err(|e| e.to_string())?;
+    fs::create_dir_all(backup_dir(base_dir)).map_err(|e| e.to_string())?;
+    let file = db_path(base_dir);
+    let existed = file.exists();
+
+    let mut db = MemoryDb::open_file(&file)?;
+
+    // A copy of the file BEFORE the schema changes. The migration itself is a
+    // transaction; this copy is for the case where the new version is wrong.
+    let mut pre_migration_backup = None;
+    let current = db.user_version();
+    if existed && current > 0 && current < schema::schema_version() as i64 {
+        let backup = backup_dir(base_dir).join(format!("pre-migrate-v{current}-{}.db", stamp(now)));
+        db.backup_to(&backup)?;
+        pre_migration_backup = Some(backup);
+    }
+
+    let migrated = schema::migrate(&mut db)?;
+    Ok(OpenedMemoryDb { db, file, migrated, pre_migration_backup })
 }
 
-/// Fast health check. No database handle exists in this build.
-pub fn quick_check() -> bool {
-    false
+/// Fast health check.
+pub fn quick_check(db: &MemoryDb) -> bool {
+    db.quick_check()
 }
 
-/// Not ported: there is no open database to close.
-pub fn close_memory_db() {}
+pub fn close_memory_db(db: MemoryDb) {
+    db.close();
+}
 
 // ── Backup ────────────────────────────────────────────────────────────────
 
@@ -248,15 +323,37 @@ pub fn prune_backups(base_dir: &Path) -> Vec<String> {
     pruned
 }
 
-/// Creates a backup and prunes old ones. Not ported: needs a live database
-/// (`db.backup()` is SQLite's own online backup).
-pub fn backup_now(_base_dir: &Path, _now: i64, _mirror_dir: Option<&Path>) -> Result<Value, String> {
-    Err("backup needs a live SQLite database, which this build does not have".to_string())
+/// Creates a backup and prunes old ones.
+pub fn backup_now(db: &MemoryDb, base_dir: &Path, now: i64, mirror_dir: Option<&Path>) -> Result<Value, String> {
+    fs::create_dir_all(backup_dir(base_dir)).map_err(|e| e.to_string())?;
+    let file = backup_dir(base_dir).join(format!("memory-{}.db", stamp(now)));
+    if file.exists() {
+        let _ = fs::remove_file(&file);
+    }
+    let size = db.backup_to(&file)?;
+    let pruned = prune_backups(base_dir);
+    let mirrored = mirror_dir.and_then(|dir| mirror_backup(&file, dir, 2));
+    Ok(json!({
+        "file": file.to_string_lossy(),
+        "size": size,
+        "pruned": pruned,
+        "mirrored": mirrored.map(|p| p.to_string_lossy().to_string()),
+    }))
 }
 
-/// Opens a backup to see whether it really works. Not ported: needs SQLite.
-pub fn verify_backup(_file: &Path) -> Value {
-    json!({ "ok": false, "error": "driver" })
+/// Opens a backup to see whether it really works (read-only).
+pub fn verify_backup(file: &Path) -> Value {
+    match MemoryDb::open_readonly(file) {
+        Err(error) => json!({ "ok": false, "error": error }),
+        Ok(db) => {
+            let healthy = db.quick_check();
+            let version = db.user_version();
+            let count = |table: &str| -> i64 {
+                db.conn.query_row(&format!("select count(*) from {table}"), [], |row| row.get(0)).unwrap_or(0)
+            };
+            json!({ "ok": healthy, "turns": count("turns"), "memories": count("memories"), "version": version })
+        }
+    }
 }
 
 /// Is it time for a backup? (the last one is older than the interval)

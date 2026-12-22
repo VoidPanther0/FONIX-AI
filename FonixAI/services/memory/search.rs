@@ -1,14 +1,12 @@
 // Port of FONIX-GEN1/Fonix/services/memory/search.js.
 //
 // Recall without any AI, on this PC: query tokens, RRF channel fusion, weighted
-// coverage, ACT-R activation, salience and the final score. All of that scoring
-// is ported. Not ported: the FTS5 index and the SQL lookups (no SQLite driver
-// here), so `MemorySearch::recall` honestly reports NONE instead of inventing
-// hits.
+// coverage, ACT-R activation, salience and the final score, over the FTS5
+// index in the SQLite store. Never invents a hit.
 
 use std::collections::{HashMap, HashSet};
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 const DAY_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
 
@@ -451,8 +449,30 @@ pub fn dedupe(sorted: Vec<Value>) -> Vec<Value> {
     out
 }
 
-/// The search itself. Its index lives in the SQLite database, which this
-/// build does not have.
+// ── The search itself ─────────────────────────────────────────────────────
+
+use super::lexicon::synonyms_of;
+use super::normalize::query_tokens;
+use super::store::{MemoryStore, parse_json};
+use super::timefmt::when_text;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn meaningful(text: &str) -> Vec<Token> {
+    let all: Vec<Token> = query_tokens(text)
+        .into_iter()
+        .filter(|t| !t.fold.is_empty())
+        .map(|t| Token::new(&t.raw, &t.fold, &t.skel))
+        .collect();
+    let kept: Vec<Token> = all.iter().filter(|t| !query_fillers().contains(&t.fold)).cloned().collect();
+    if kept.is_empty() { all } else { kept }
+}
+
 pub struct MemorySearch;
 
 impl MemorySearch {
@@ -461,12 +481,431 @@ impl MemorySearch {
     }
 
     pub fn db_available(&self) -> bool {
-        false
+        true
     }
 
-    /// Always NONE: no FTS index to search. Never invents a hit.
-    pub fn recall(&self, _input: &Value) -> Value {
-        json!({ "status": "NONE", "items": [], "tokens": [], "tookMs": 0 })
+    /// FTS5 channel: the index's own ranking, ids only. A malformed query
+    /// empties this channel instead of failing the whole search.
+    fn fts(store: &MemoryStore, table: &str, match_query: &str, limit: usize) -> Vec<i64> {
+        if match_query.is_empty() {
+            return Vec::new();
+        }
+        let sql = format!("select rowid as id from {table} where {table} match ? order by rank limit ?");
+        super::store::query(store.conn(), &sql, &[json!(match_query), json!(limit)])
+            .map(|rows| rows.iter().filter_map(|r| r.get("id").and_then(Value::as_i64)).collect())
+            .unwrap_or_default()
+    }
+
+    /// Word weights from the fts5vocab tables (document frequency = idf).
+    fn weigh(tokens: &[Token], store: &MemoryStore) -> Vec<Token> {
+        let _ = store.conn().execute_batch(
+            "create virtual table if not exists temp.mem_vocab_turns using fts5vocab('main', 'turns_uni', 'row');
+             create virtual table if not exists temp.mem_vocab_turns_skel using fts5vocab('main', 'turns_skel', 'row');
+             create virtual table if not exists temp.mem_vocab_mem using fts5vocab('main', 'memories_uni', 'row');
+             create virtual table if not exists temp.mem_vocab_mem_skel using fts5vocab('main', 'memories_skel', 'row');",
+        );
+        let total = super::store::query_one(
+            store.conn(),
+            "select (select count(*) from turns) + (select count(*) from memories) as n",
+            &[],
+        )
+        .ok()
+        .flatten()
+        .map(|r| r.get("n").and_then(Value::as_i64).unwrap_or(0))
+        .unwrap_or(0) as usize;
+        let df = |table: &str, term: &str| -> usize {
+            if term.is_empty() {
+                return 0;
+            }
+            super::store::query_one(store.conn(), &format!("select doc from temp.{table} where term = ?"), &[json!(term)])
+                .ok()
+                .flatten()
+                .map(|r| r.get("doc").and_then(Value::as_u64).unwrap_or(0) as usize)
+                .unwrap_or(0)
+        };
+        let doc_freq = |term: &str| df("mem_vocab_turns", term) + df("mem_vocab_mem", term);
+        let skel_freq = |term: &str| df("mem_vocab_turns_skel", term) + df("mem_vocab_mem_skel", term);
+        // The existing weighing helper knows exact words; fold the skeleton
+        // channel in by hand so a skeleton-only hit still counts as present.
+        let mut weighed = weigh(tokens, total, &doc_freq, &|fold: &str| {
+            synonyms_of(fold).into_iter().map(|s| Alt { fold: s.fold, skel: s.skel }).collect()
+        });
+        for token in &mut weighed {
+            if !token.present && token.skel.chars().count() >= 2 {
+                let seen = skel_freq(&token.skel);
+                if seen > 0 {
+                    let small = total < IDF_MIN_DOCS;
+                    token.present = true;
+                    token.weight = idf_of(total, seen, small);
+                    token.idf = token.weight;
+                    token.rare = (seen as f64) <= (total as f64 * RARE_SHARE).max(3.0);
+                }
+            }
+        }
+        weighed
+    }
+
+    fn triggered(store: &MemoryStore, tokens: &[Token], scopes: &[String]) -> Vec<i64> {
+        if scopes.is_empty() {
+            return Vec::new();
+        }
+        let folds: HashSet<String> = tokens.iter().map(|t| t.fold.clone()).collect();
+        let marks = vec!["?"; scopes.len()].join(",");
+        let sql = format!(
+            "select id, triggers from memories where deleted = 0 and status = 'active' and triggers != '[]' and scope in ({marks}) order by pinned desc, mentioned_at desc"
+        );
+        let args: Vec<Value> = scopes.iter().map(|s| json!(s)).collect();
+        let mut out = Vec::new();
+        for row in super::store::query(store.conn(), &sql, &args).unwrap_or_default() {
+            let triggers = parse_json(row.get("triggers").and_then(Value::as_str).unwrap_or("[]"), json!([]));
+            if triggers.as_array().map(|list| list.iter().any(|w| w.as_str().map(|w| folds.contains(w)).unwrap_or(false))).unwrap_or(false) {
+                if let Some(id) = row.get("id").and_then(Value::as_i64) {
+                    out.push(id);
+                }
+            }
+        }
+        out
+    }
+
+    /// Open one candidate and pass the gates. `None` = it stays out.
+    fn load(store: &MemoryStore, fused: &Fused, ctx: &Value, now: i64, mind: &str, purpose: &str, scopes: &[String], character_id: Option<&str>) -> Option<Value> {
+        let include_past = ctx.get("includePast").and_then(Value::as_bool).unwrap_or(false);
+        let since = ctx.get("since").and_then(Value::as_i64).filter(|n| *n != 0);
+        let until = ctx.get("until").and_then(Value::as_i64).filter(|n| *n != 0);
+        let text_field = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+        let number_field = |v: &Value, key: &str| v.get(key).and_then(Value::as_i64).unwrap_or(0);
+
+        if fused.kind == "memory" {
+            let m = store.get_memory(fused.id)?;
+            if !scopes.contains(&text_field(&m, "scope")) {
+                return None;
+            }
+            if text_field(&m, "status") == "retracted" {
+                return None;
+            }
+            if text_field(&m, "status") == "superseded" && !include_past {
+                return None;
+            }
+            if text_field(&m, "status") == "candidate" && purpose != "answer" {
+                return None;
+            }
+            if text_field(&m, "sensitivity") == "sensitive" && purpose == "proactive" {
+                return None;
+            }
+            let when = m.get("event_start").and_then(Value::as_i64).filter(|n| *n != 0).unwrap_or(number_field(&m, "mentioned_at"));
+            if let Some(since) = since {
+                if when < since {
+                    return None;
+                }
+            }
+            if let Some(until) = until {
+                if when > until {
+                    return None;
+                }
+            }
+            let ev = super::store::query_one(
+                store.conn(),
+                "select quote, turn_id from memory_evidence where memory_id = ? order by id limit 1",
+                &[json!(m.get("id").cloned().unwrap_or(Value::Null))],
+            )
+            .ok()
+            .flatten();
+            let mut times = vec![number_field(&m, "mentioned_at"), number_field(&m, "recorded_at")];
+            times.extend(store.activation_times(fused.id, 12));
+            let sal = salience(&m);
+            let confidence = m.get("confidence").and_then(Value::as_f64).unwrap_or(1.0);
+            return Some(json!({
+                "kind": "memory",
+                "id": fused.id,
+                "uid": m.get("uid").cloned().unwrap_or(Value::Null),
+                "type": m.get("type").cloned().unwrap_or(Value::Null),
+                "text": m.get("text_original").cloned().unwrap_or(Value::Null),
+                "textEn": m.get("text_en").cloned().unwrap_or(Value::Null),
+                "when": when,
+                "whenText": when_text(when, now),
+                "origin": m.get("origin").cloned().unwrap_or(Value::Null),
+                "status": m.get("status").cloned().unwrap_or(Value::Null),
+                "pinned": m.get("pinned").and_then(Value::as_i64).unwrap_or(0) != 0,
+                "sensitive": text_field(&m, "sensitivity") == "sensitive",
+                "confidence": confidence,
+                "quote": ev.as_ref().and_then(|e| e.get("quote")).cloned().unwrap_or(json!("")),
+                "turnId": ev.as_ref().and_then(|e| e.get("turn_id")).cloned().unwrap_or(Value::Null),
+                "past": text_field(&m, "status") == "superseded",
+                "_fold": m.get("fold").cloned().unwrap_or(json!("")),
+                "_skel": m.get("skel").cloned().unwrap_or(json!("")),
+                "_A": activation(&times, now),
+                "_S": sal,
+                "_C": if text_field(&m, "status") == "candidate" { confidence.min(0.7) } else { confidence },
+            }));
+        }
+
+        if fused.kind == "turn" {
+            let t = store.get_turn(fused.id)?;
+            let flags = number_field(&t, "flags");
+            if flags & (super::config::turn_flags::AUTOMATED | super::config::turn_flags::FORGOTTEN) != 0 {
+                return None;
+            }
+            let turn_character = text_field(&t, "character_id");
+            if mind != "hermes" && !turn_character.is_empty() {
+                if let Some(who) = character_id.filter(|c| !c.is_empty()) {
+                    if turn_character != who {
+                        return None;
+                    }
+                }
+            }
+            let ts = number_field(&t, "ts");
+            if let Some(since) = since {
+                if ts < since {
+                    return None;
+                }
+            }
+            if let Some(until) = until {
+                if ts > until {
+                    return None;
+                }
+            }
+            if purpose == "proactive" {
+                return None;
+            }
+            let window: Vec<Value> = store
+                .get_turn_window(fused.id, super::config::search::TURN_WINDOW as usize)
+                .into_iter()
+                .filter(|w| number_field(w, "flags") & (super::config::turn_flags::AUTOMATED | super::config::turn_flags::FORGOTTEN) == 0)
+                .map(|w| json!({ "id": w.get("id").cloned().unwrap_or(Value::Null), "speaker": w.get("speaker").cloned().unwrap_or(Value::Null), "text": w.get("text").cloned().unwrap_or(Value::Null) }))
+                .collect();
+            return Some(json!({
+                "kind": "turn",
+                "id": fused.id,
+                "text": t.get("text").cloned().unwrap_or(Value::Null),
+                "speaker": t.get("speaker").cloned().unwrap_or(Value::Null),
+                "channel": t.get("channel").cloned().unwrap_or(Value::Null),
+                "sessionKey": t.get("session_id").cloned().unwrap_or(Value::Null),
+                "characterId": t.get("character_id").cloned().unwrap_or(Value::Null),
+                "when": ts,
+                "whenText": when_text(ts, now),
+                "context": window,
+                "confidence": 1,
+                "_fold": t.get("fold").cloned().unwrap_or(json!("")),
+                "_skel": t.get("skel").cloned().unwrap_or(json!("")),
+                "_A": activation(&[ts], now),
+                "_S": 0.0,
+                "_C": 1.0,
+            }));
+        }
+
+        if fused.kind == "episode" {
+            let e = store.get_episode(fused.id)?;
+            let episode_character = text_field(&e, "character_id");
+            if mind != "hermes" && !episode_character.is_empty() {
+                if let Some(who) = character_id.filter(|c| !c.is_empty()) {
+                    if episode_character != who {
+                        return None;
+                    }
+                }
+            }
+            let end_ts = number_field(&e, "end_ts");
+            let start_ts = number_field(&e, "start_ts");
+            if let Some(since) = since {
+                if end_ts < since {
+                    return None;
+                }
+            }
+            if let Some(until) = until {
+                if start_ts > until {
+                    return None;
+                }
+            }
+            if purpose == "proactive" {
+                return None;
+            }
+            return Some(json!({
+                "kind": "episode",
+                "id": fused.id,
+                "uid": e.get("uid").cloned().unwrap_or(Value::Null),
+                "text": e.get("title").cloned().unwrap_or(Value::Null),
+                "summary": e.get("summary_en").cloned().unwrap_or(Value::Null),
+                "sessionKey": e.get("session_id").cloned().unwrap_or(Value::Null),
+                "firstTurn": e.get("first_turn").cloned().unwrap_or(Value::Null),
+                "lastTurn": e.get("last_turn").cloned().unwrap_or(Value::Null),
+                "when": end_ts,
+                "whenText": when_text(end_ts, now),
+                "confidence": 0.9,
+                "_fold": e.get("fold").cloned().unwrap_or(json!("")),
+                "_skel": e.get("skel").cloned().unwrap_or(json!("")),
+                "_A": activation(&[end_ts], now),
+                "_S": e.get("salience").and_then(Value::as_f64).unwrap_or(0.0),
+                "_C": 0.9,
+            }));
+        }
+        None
+    }
+
+    /// The search itself over the FTS5 index and the SQLite store.
+    pub fn recall(&self, store: &MemoryStore, input: &Value) -> Value {
+        let started = std::time::Instant::now();
+        let now = input.get("now").and_then(Value::as_i64).filter(|n| *n != 0).unwrap_or_else(now_ms);
+        let mind = input.get("mind").and_then(Value::as_str).unwrap_or("voice").to_string();
+        let purpose = input.get("purpose").and_then(Value::as_str).unwrap_or("answer").to_string();
+        let k = input.get("k").and_then(Value::as_i64).unwrap_or(super::config::search::DEFAULT_K as i64).clamp(1, 20) as usize;
+        let kinds: HashSet<String> = input
+            .get("kinds")
+            .and_then(Value::as_array)
+            .filter(|list| !list.is_empty())
+            .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+            .unwrap_or_else(|| ["memory", "turn", "episode"].iter().map(|s| s.to_string()).collect());
+        let character_id = input.get("characterId").and_then(Value::as_str);
+        let keep_none = input.get("keepNone").and_then(Value::as_bool).unwrap_or(false);
+        let empty = |status: &str| json!({ "status": status, "items": [], "tokens": [], "tookMs": started.elapsed().as_millis() as i64 });
+        if store.is_paused() {
+            return empty("NONE");
+        }
+
+        let own = Self::weigh(&meaningful(input.get("query").and_then(Value::as_str).unwrap_or("")), store);
+        let english = Self::weigh(&meaningful(input.get("queryEn").and_then(Value::as_str).unwrap_or("")), store);
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut tokens: Vec<Token> = Vec::new();
+        for t in own.iter().chain(english.iter()) {
+            if seen.insert(t.fold.clone()) {
+                tokens.push(t.clone());
+            }
+        }
+        if tokens.is_empty() {
+            return empty("NONE");
+        }
+        let variants: Vec<Vec<Token>> = [own, english].into_iter().filter(|list| !list.is_empty()).collect();
+        let coverage_of = |fold: &str, skel: &str| -> Coverage {
+            let mut best: Option<(Coverage, usize)> = None;
+            for list in &variants {
+                let c = coverage(list, fold, skel);
+                if best.as_ref().map(|(b, _)| c.coverage > b.coverage).unwrap_or(true) {
+                    best = Some((c, list.len()));
+                }
+            }
+            best.map(|(c, _)| c).unwrap_or(Coverage { coverage: 0.0, strong: false, matched: 0, rare_matched: false, absent: 0 })
+        };
+
+        let match_query = matches(&tokens);
+        let n = super::config::search::PER_CHANNEL;
+        let w = super::config::search::WEIGHTS;
+        let mut fused: HashMap<String, Fused> = HashMap::new();
+        let scopes = if mind == "hermes" { vec!["user".to_string()] } else { super::store::scopes_for(character_id) };
+
+        if kinds.contains("memory") {
+            add_channel(&mut fused, "memory", &Self::fts(store, "memories_uni", &match_query.uni, n), w.mem_uni, "uni");
+            add_channel(&mut fused, "memory", &Self::fts(store, "memories_tri", &match_query.tri, n), w.mem_tri, "tri");
+            add_channel(&mut fused, "memory", &Self::fts(store, "memories_skel", &match_query.skel, n), w.mem_skel, "skel");
+            let folds: Vec<String> = tokens.iter().map(|t| t.fold.clone()).collect();
+            let skels: Vec<String> = tokens.iter().map(|t| t.skel.clone()).collect();
+            let entity_ids = store.entities_by_aliases(&folds, &skels);
+            add_channel(&mut fused, "memory", &store.memories_for_entities(&entity_ids, n), w.mem_entity, "entity");
+            add_channel(&mut fused, "memory", &Self::triggered(store, &tokens, &scopes), w.mem_trigger, "trigger");
+        }
+        if kinds.contains("turn") {
+            add_channel(&mut fused, "turn", &Self::fts(store, "turns_uni", &match_query.uni, n), w.turn_uni, "uni");
+            add_channel(&mut fused, "turn", &Self::fts(store, "turns_tri", &match_query.tri, n), w.turn_tri, "tri");
+            add_channel(&mut fused, "turn", &Self::fts(store, "turns_skel", &match_query.skel, n), w.turn_skel, "skel");
+        }
+        if kinds.contains("episode") {
+            add_channel(&mut fused, "episode", &Self::fts(store, "episodes_uni", &match_query.uni, n), w.episode_uni, "uni");
+            add_channel(&mut fused, "episode", &Self::fts(store, "episodes_skel", &match_query.skel, n), w.episode_skel, "skel");
+        }
+        if fused.is_empty() {
+            let mut answer = empty("NONE");
+            answer["tokens"] = json!(tokens.iter().map(|t| &t.fold).collect::<Vec<_>>());
+            return answer;
+        }
+
+        let max_rrf = fused.values().map(|f| f.rrf).fold(0.0, f64::max);
+        let mut scored: Vec<Value> = Vec::new();
+        for f in fused.values() {
+            let Some(mut item) = Self::load(store, f, input, now, &mind, &purpose, &scopes, character_id) else { continue };
+            let fold = item.get("_fold").and_then(Value::as_str).unwrap_or("").to_string();
+            let skel = item.get("_skel").and_then(Value::as_str).unwrap_or("").to_string();
+            let cov = coverage_of(&fold, &skel);
+            let triggered_channel = f.channels.iter().any(|c| c == "trigger");
+            let entity_channel = f.channels.iter().any(|c| c == "entity");
+            let coverage_value = if triggered_channel { cov.coverage.max(FOUND_COVERAGE) } else { cov.coverage };
+            let r = if max_rrf > 0.0 { f.rrf / max_rrf } else { 0.0 };
+            let strong = cov.strong || triggered_channel || entity_channel;
+            let g = gate(&cov, coverage_value, triggered_channel, entity_channel, variants.first().map(Vec::len).unwrap_or(0).max(1));
+            item["coverage"] = json!((coverage_value * 1000.0).round() / 1000.0);
+            item["strong"] = json!(strong);
+            item["channels"] = json!(f.channels);
+            let activation_value = item.get("_A").and_then(Value::as_f64).unwrap_or(0.0);
+            let salience_value = item.get("_S").and_then(Value::as_f64).unwrap_or(0.0);
+            let confidence = item.get("_C").and_then(Value::as_f64).unwrap_or(1.0);
+            let speaker_boost = if item.get("kind").and_then(Value::as_str) == Some("turn")
+                && item.get("speaker").and_then(Value::as_str) == Some("user")
+            {
+                USER_TURN_BOOST
+            } else {
+                1.0
+            };
+            item["score"] = json!(final_score(coverage_value, r, speaker_boost, activation_value, salience_value, confidence));
+            item["_gate"] = json!({ "found": g.found, "weak": g.weak });
+            scored.push(item);
+        }
+        scored.sort_by(|a, b| {
+            b.get("score").and_then(Value::as_f64).unwrap_or(0.0)
+                .partial_cmp(&a.get("score").and_then(Value::as_f64).unwrap_or(0.0))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let ranked = dedupe(scored);
+        let first = ranked.first();
+        let mut status = "NONE";
+        if let Some(first) = first {
+            let gate = &first["_gate"];
+            if gate.get("found").and_then(Value::as_bool).unwrap_or(false) {
+                status = "FOUND";
+            } else if gate.get("weak").and_then(Value::as_bool).unwrap_or(false) {
+                status = "WEAK";
+            }
+        }
+        if purpose == "proactive" {
+            let ok = first
+                .map(|f| {
+                    f["_gate"].get("found").and_then(Value::as_bool).unwrap_or(false)
+                        && f.get("coverage").and_then(Value::as_f64).unwrap_or(0.0) >= PROACTIVE_COVERAGE
+                })
+                .unwrap_or(false);
+            if !ok {
+                status = "NONE";
+            }
+        }
+        let kept: Vec<Value> = if status == "FOUND" || keep_none {
+            ranked
+        } else {
+            ranked
+                .into_iter()
+                .filter(|it| {
+                    it["_gate"].get("weak").and_then(Value::as_bool).unwrap_or(false)
+                        || it["_gate"].get("found").and_then(Value::as_bool).unwrap_or(false)
+                })
+                .collect()
+        };
+        let items: Vec<Value> = kept
+            .into_iter()
+            .take(k)
+            .map(|it| {
+                let score = it.get("score").and_then(Value::as_f64).unwrap_or(0.0);
+                let mut map = match it {
+                    Value::Object(map) => map,
+                    _ => Map::new(),
+                };
+                map.retain(|key, _| !key.starts_with('_'));
+                map.insert("score".to_string(), json!((score * 10000.0).round() / 10000.0));
+                Value::Object(map)
+            })
+            .collect();
+
+        let items = if status == "NONE" && !keep_none { Vec::new() } else { items };
+        json!({
+            "status": status,
+            "items": items,
+            "tokens": tokens.iter().map(|t| &t.fold).collect::<Vec<_>>(),
+            "tookMs": started.elapsed().as_millis() as i64,
+        })
     }
 }
 

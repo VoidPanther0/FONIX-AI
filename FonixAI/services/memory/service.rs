@@ -1,12 +1,10 @@
 // Port of FONIX-GEN1/Fonix/services/memory/service.js.
 //
-// Memory Core's service - the one face the rest of the app talks to: it wires
-// store, search, context, digest, recall agent and the job queue.
-// Ported: the pure orchestration rules (month start, mirror folder, remember
-// and follow-up validation and messages, evidence pick, forget-by-query
-// decision, follow-up close match).
-// Not ported: the SQLite-backed service. `MemoryService::init` reports the
-// missing driver honestly and every call answers "off".
+// Memory Core's service - the one face the rest of the app talks to: it opens
+// the SQLite file and wires store, search and context. The pure orchestration
+// rules (month start, mirror folder, remember and follow-up validation and
+// messages, evidence pick, forget-by-query decision, follow-up close match)
+// are ported, and the SQLite-backed calls go through store.rs.
 
 use std::path::{Path, PathBuf};
 
@@ -427,8 +425,18 @@ pub fn parse_when(value: &str, now: i64) -> Option<i64> {
 
 pub const MAINTENANCE_EVERY_MS: i64 = 6 * HOUR;
 
-/// The service shell. It keeps the JS answers while the database-backed core
-/// is unavailable.
+use std::collections::HashMap;
+
+use super::context::{format_recall, MemoryContext, StateCardInput};
+use super::db::{self, OpenedMemoryDb};
+use super::search::MemorySearch;
+use super::store::{self, parse_json, MemoryStore};
+
+fn now_ms() -> i64 {
+    store::now_ms()
+}
+
+/// The service: opens the database once and answers every memory call.
 pub struct MemoryService {
     pub root_dir: Option<PathBuf>,
     pub owner_key: String,
@@ -437,6 +445,12 @@ pub struct MemoryService {
     pub ready: bool,
     pub reason: String,
     pub busy: bool,
+    pub store: Option<MemoryStore>,
+    pub search: MemorySearch,
+    db_file: Option<PathBuf>,
+    remember_count: HashMap<String, usize>,
+    follow_up_count: HashMap<String, usize>,
+    ask_count: HashMap<String, usize>,
 }
 
 impl MemoryService {
@@ -449,10 +463,16 @@ impl MemoryService {
             ready: false,
             reason: "not_started".to_string(),
             busy: false,
+            store: None,
+            search: MemorySearch::new(),
+            db_file: None,
+            remember_count: HashMap::new(),
+            follow_up_count: HashMap::new(),
+            ask_count: HashMap::new(),
         }
     }
 
-    /// Honest: there is no SQLite driver, so memory stays off. Never panics.
+    /// Opens the file. Never panics; a failure is a clean "off" answer.
     pub fn init(&mut self) -> Value {
         if self.ready {
             return json!({ "ok": true });
@@ -461,30 +481,89 @@ impl MemoryService {
             self.reason = "disabled".to_string();
             return off("disabled");
         }
-        if let Some(root) = &self.root_dir {
-            if root.join("DISABLED").exists() {
-                self.reason = "disabled".to_string();
-                return off("disabled");
+        let Some(base) = self.base_dir() else {
+            self.reason = "not_started".to_string();
+            return off("not_started");
+        };
+        let marker_root = self.root_dir.clone().unwrap_or_else(|| base.clone());
+        if marker_root.join("DISABLED").exists() {
+            self.reason = "disabled".to_string();
+            return off("disabled");
+        }
+        match db::open_memory_db(&base, now_ms()) {
+            Ok(opened) => {
+                let OpenedMemoryDb { db, file, migrated: _, pre_migration_backup: _ } = opened;
+                if !db.quick_check() {
+                    // Writing to a broken file makes it worse. Backups exist.
+                    db.close();
+                    self.reason = "corrupt".to_string();
+                    return off("corrupt");
+                }
+                self.db_file = Some(file);
+                self.store = Some(MemoryStore::new(db));
+                self.ready = true;
+                self.reason = String::new();
+                json!({ "ok": true })
+            }
+            Err(_error) => {
+                self.reason = "open_failed".to_string();
+                off("open_failed")
             }
         }
-        self.reason = "driver".to_string();
-        off("driver")
     }
 
     pub fn ensure(&self) -> bool {
-        false
+        self.ready
+    }
+
+    /// First use: open the file if it is not open yet.
+    pub fn ensure_mut(&mut self) -> bool {
+        if self.ready {
+            return true;
+        }
+        self.init().get("ok").and_then(Value::as_bool).unwrap_or(false)
     }
 
     pub fn status(&self) -> Value {
         if !self.ensure() {
             return json!({ "ok": true, "enabled": false, "ready": false, "reason": &self.reason });
         }
-        off("driver")
+        let Some(store) = self.store.as_ref() else {
+            return json!({ "ok": true, "enabled": false, "ready": false, "reason": &self.reason });
+        };
+        let base = self.base_dir().unwrap_or_default();
+        let backups = db::list_backups(&base);
+        json!({
+            "ok": true,
+            "enabled": true,
+            "ready": true,
+            "paused": store.is_paused(),
+            "stats": store.stats(),
+            "pinned": store.pinned_usage().to_json(),
+            "digest": {
+                "enabled": store.get_meta("digest_enabled", Some("1")).as_deref() == Some("1"),
+                "hasModel": false,
+                "spentThisMonthUsd": 0.0,
+                "monthlyCapUsd": store.get_meta("digest_cap_usd", Some("1")).and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0),
+                "queue": { "queued": 0, "running": 0, "done": 0, "dead": 0 },
+                "lastError": store.get_meta("digest_last_error", Some("")),
+            },
+            "backup": {
+                "count": backups.len(),
+                "lastAt": backups.first().map(|b| b.at),
+                "lastCheckOk": store.get_meta("last_backup_check_ok", Some("")),
+                "mirrorDir": self.mirror_dir(),
+            },
+            "folder": db::memory_dir(&base).to_string_lossy(),
+        })
     }
 
     pub fn shutdown(&mut self) {
         self.ready = false;
         self.reason = "stopped".to_string();
+        if let Some(store) = self.store.take() {
+            store.db.close();
+        }
     }
 
     pub fn base_dir(&self) -> Option<PathBuf> {
@@ -500,27 +579,599 @@ impl MemoryService {
         self.busy = busy;
     }
 
-    /// Not ported: no store to write to.
-    pub fn remember(&self, _input: &Value) -> Value {
-        let mut answer = off("driver");
-        answer["message"] = json!("Memory is off.");
+    fn store(&self) -> Option<&MemoryStore> {
+        self.store.as_ref()
+    }
+
+    // ── writing: conversation ─────────────────────────────────────────────
+
+    pub fn append_turns(&mut self, input: &Value) -> Value {
+        if !self.ensure_mut() {
+            return off(&self.reason);
+        }
+        self.store().map(|s| s.append_turns(input)).unwrap_or_else(|| off(&self.reason))
+    }
+
+    pub fn session_ended(&mut self, input: &Value) -> Value {
+        if !self.ensure_mut() {
+            return off(&self.reason);
+        }
+        let channel = input.get("channel").and_then(Value::as_str).unwrap_or("");
+        let session_id = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+        let Some(store) = self.store() else { return off(&self.reason) };
+        let key = store.end_session(channel, session_id);
+        self.remember_count.remove(&key);
+        self.follow_up_count.remove(&key);
+        self.ask_count.remove(&key);
+        json!({ "ok": true, "sessionKey": key })
+    }
+
+    // ── writing: "remember this" ──────────────────────────────────────────
+
+    /// The user's freshest line that this remembered text seems to come from.
+    fn evidence_for(&self, text: &str, key: &str) -> Vec<Value> {
+        let Some(store) = self.store() else { return Vec::new() };
+        let want: Vec<String> = super::normalize::query_tokens(text).into_iter().map(|t| t.fold).collect();
+        if want.is_empty() {
+            return Vec::new();
+        }
+        let mask = super::config::turn_flags::AUTOMATED | super::config::turn_flags::RECALLED;
+        let recent = store::query(
+            store.conn(),
+            "select id, text, fold from turns where session_id = ? and speaker = 'user' and (flags & ?) = 0 order by id desc limit 8",
+            &[json!(key), json!(mask)],
+        )
+        .unwrap_or_default();
+        let mut best: Option<Value> = None;
+        let mut best_hits = 0usize;
+        for turn in recent {
+            let fold = turn.get("fold").and_then(Value::as_str).unwrap_or("");
+            let words: std::collections::HashSet<&str> = fold.split(' ').collect();
+            let hits = want.iter().filter(|w| words.contains(w.as_str())).count();
+            if hits > best_hits {
+                best = Some(turn);
+                best_hits = hits;
+            }
+        }
+        let needed = 2.min(want.len());
+        let Some(best) = best else { return Vec::new() };
+        if best_hits < needed || (best_hits as f64 / want.len() as f64) < 0.34 {
+            return Vec::new();
+        }
+        let text = best.get("text").and_then(Value::as_str).unwrap_or("");
+        let quote: String = text.chars().take(300).collect();
+        vec![json!({ "turnId": best.get("id").cloned().unwrap_or(Value::Null), "quote": quote })]
+    }
+
+    pub fn remember(&mut self, input: &Value) -> Value {
+        if !self.ensure_mut() {
+            let mut answer = off(&self.reason);
+            answer["message"] = json!("Memory is off.");
+            return answer;
+        }
+        if self.store().map(|s| s.is_paused()).unwrap_or(false) {
+            return json!({ "ok": false, "reason": "paused", "message": "Memory is paused, so this was not saved." });
+        }
+        let text = input.get("text").and_then(Value::as_str).unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            return json!({ "ok": false, "reason": "empty", "message": "Nothing to remember." });
+        }
+        let source = input.get("source").and_then(Value::as_str).unwrap_or("voice");
+        let key = match (input.get("channel").and_then(Value::as_str), input.get("sessionId").and_then(Value::as_str)) {
+            (Some(channel), Some(session)) if !channel.is_empty() && !session.is_empty() => Some(session_key(channel, session)),
+            _ => None,
+        };
+        if source != "user" {
+            if let Some(key) = &key {
+                let used = *self.remember_count.get(key).unwrap_or(&0);
+                if used >= super::config::limits::REMEMBER_PER_SESSION {
+                    return session_limit_error();
+                }
+                self.remember_count.insert(key.clone(), used + 1);
+            }
+        }
+
+        let evidence = key.as_deref().map(|k| self.evidence_for(&text, k)).unwrap_or_default();
+        let origin = if source == "user" {
+            "manual"
+        } else if !evidence.is_empty() {
+            "stated"
+        } else {
+            "assistant_tool"
+        };
+        let about = input.get("about").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let triggers: Vec<Value> = input
+            .get("triggers")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_else(|| if input.get("pin").and_then(Value::as_bool).unwrap_or(false) && !about.is_empty() { vec![json!(about)] } else { Vec::new() });
+        let mut base = json!({
+            "type": input.get("type").cloned().unwrap_or(Value::Null),
+            "text": text,
+            "origin": origin,
+            "scope": input.get("scope").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("user"),
+            "sensitivity": input.get("sensitivity").cloned().unwrap_or(Value::Null),
+            "status": "active",
+            "triggers": triggers,
+            "evidence": evidence,
+            "entities": if about.is_empty() { json!([]) } else { json!([{ "name": about, "type": "person" }]) },
+            "sourceSession": key,
+            "createdBy": source,
+            "actor": source,
+            "userRequested": true,
+            "cause": "remember",
+        });
+        let pin = input.get("pin").and_then(Value::as_bool).unwrap_or(false);
+        base["pinned"] = json!(pin);
+        let Some(store) = self.store() else {
+            let mut answer = off(&self.reason);
+            answer["message"] = json!("Memory is off.");
+            return answer;
+        };
+        let mut made = store.add_memory(&base);
+        let mut pin_full = false;
+        if !made.get("ok").and_then(Value::as_bool).unwrap_or(false)
+            && made.get("reason").and_then(Value::as_str).unwrap_or("").starts_with("pin_limit")
+        {
+            pin_full = true;
+            base["pinned"] = json!(false);
+            made = store.add_memory(&base);
+        }
+        if !made.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+            let reason = made.get("reason").and_then(Value::as_str).unwrap_or("error");
+            let why = match reason {
+                "secret_only" => secret_only_message().to_string(),
+                "too_long" => format!(
+                    "Not saved: that is {} characters and one memory holds at most {}. Save it as two or more memories, one topic each.",
+                    text.chars().count(),
+                    super::config::limits::MEMORY_MAX_CHARS
+                ),
+                _ => "It could not be saved.".to_string(),
+            };
+            return json!({ "ok": false, "reason": reason, "message": why });
+        }
+        let id = made.get("id").and_then(Value::as_i64).unwrap_or(0);
+        let m = store.get_memory(id);
+        json!({
+            "ok": true,
+            "id": id,
+            "uid": m.as_ref().and_then(|m| m.get("uid")).cloned().unwrap_or(Value::Null),
+            "pinned": m.as_ref().map(|m| m.get("pinned").and_then(Value::as_i64).unwrap_or(0) != 0).unwrap_or(false),
+            "duplicate": made.get("duplicateOf").is_some(),
+            "message": if pin_full {
+                "Saved, but the always-remember list is full, so it is saved as a normal memory. They can free a slot on the Memory page."
+            } else if made.get("duplicateOf").is_some() {
+                "Already remembered; noted again."
+            } else {
+                "Saved to memory."
+            },
+        })
+    }
+
+    /// "Forget that." Finds the clearest match and retracts it.
+    pub fn forget_by_query(&mut self, input: &Value) -> Value {
+        if !self.ensure_mut() {
+            let mut answer = off(&self.reason);
+            answer["message"] = json!("Memory is off.");
+            return answer;
+        }
+        if self.store().map(|s| s.is_paused()).unwrap_or(false) {
+            return json!({ "ok": false, "reason": "paused", "message": "Memory is paused, so nothing was changed." });
+        }
+        let mind = input.get("mind").and_then(Value::as_str).unwrap_or("voice");
+        let mut search_input = input.clone();
+        search_input["mind"] = json!(mind);
+        search_input["kinds"] = json!(["memory"]);
+        search_input["k"] = json!(3);
+        search_input["purpose"] = json!("answer");
+        let found = {
+            let Some(store) = self.store() else { return off(&self.reason) };
+            self.search.recall(store, &search_input)
+        };
+        let status = found.get("status").and_then(Value::as_str).unwrap_or("NONE");
+        let items = found.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        let top = items.first();
+        let second = items.get(1);
+        if !forget_is_clear(status, top, second) {
+            return json!({ "ok": false, "reason": "not_found", "message": forget_not_found_message() });
+        }
+        let Some(top) = top else { return json!({ "ok": false, "reason": "not_found", "message": forget_not_found_message() }) };
+        let id = top.get("id").and_then(Value::as_i64).unwrap_or(0);
+        let text = top.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+        let Some(store) = self.store() else { return off(&self.reason) };
+        let res = store.forget_memory(id, false, mind, "forget_by_query");
+        let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        json!({
+            "ok": ok,
+            "id": id,
+            "forgotten": text,
+            "message": if ok { format!("Forgotten: \"{text}\". It will not come back.") } else { "Could not forget it.".to_string() },
+        })
+    }
+
+    // ── writing: promises ─────────────────────────────────────────────────
+
+    pub fn follow_up(&mut self, input: &Value) -> Value {
+        if !self.ensure_mut() {
+            let mut answer = off(&self.reason);
+            answer["message"] = json!("Memory is off.");
+            return answer;
+        }
+        if self.store().map(|s| s.is_paused()).unwrap_or(false) {
+            return json!({ "ok": false, "reason": "paused", "message": "Memory is paused, so nothing was saved or changed." });
+        }
+        let what = input.get("what").and_then(Value::as_str).unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+        if what.is_empty() {
+            return json!({ "ok": false, "reason": "empty", "message": "Nothing to follow up on." });
+        }
+        let source = input.get("source").and_then(Value::as_str).unwrap_or("voice");
+        let now = now_ms();
+        if input.get("done").and_then(Value::as_bool).unwrap_or(false) {
+            return self.close_follow_up(&what, source);
+        }
+        let when_raw = input.get("when").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let due_ts = if when_raw.is_empty() { None } else { parse_when(&when_raw, now) };
+        if !when_raw.is_empty() && due_ts.is_none() {
+            return bad_when_error(&when_raw);
+        }
+        let key = match (input.get("channel").and_then(Value::as_str), input.get("sessionId").and_then(Value::as_str)) {
+            (Some(channel), Some(session)) if !channel.is_empty() && !session.is_empty() => Some(session_key(channel, session)),
+            _ => None,
+        };
+        if let Some(key) = &key {
+            let used = *self.follow_up_count.get(key).unwrap_or(&0);
+            if used >= super::config::limits::FOLLOW_UPS_PER_SESSION {
+                return json!({ "ok": false, "reason": "session_limit", "message": "Too many follow-ups were saved in this conversation already; this one was not saved." });
+            }
+            self.follow_up_count.insert(key.clone(), used + 1);
+        }
+        let evidence = key.as_deref().map(|k| self.evidence_for(&what, k)).unwrap_or_default();
+        let first = evidence.first();
+        let Some(store) = self.store() else {
+            let mut answer = off(&self.reason);
+            answer["message"] = json!("Memory is off.");
+            return answer;
+        };
+        let made = store.add_intention(&json!({
+            "what": what,
+            "cueType": "time",
+            "dueTs": due_ts,
+            "expiryTs": due_ts.map(|d| d + super::config::intentions::EXPIRY_AFTER_DUE_MS).unwrap_or(now + super::config::intentions::EXPIRY_UNDATED_MS),
+            "sourceTurn": first.and_then(|e| e.get("turnId")).cloned().unwrap_or(Value::Null),
+            "sourceSession": key,
+            "quote": first.and_then(|e| e.get("quote")).cloned().unwrap_or(json!("")),
+            "createdBy": source,
+            "characterId": input.get("characterId").cloned().unwrap_or(Value::Null),
+            "actor": source,
+            "cause": "follow_up",
+        }));
+        if !made.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+            return json!({ "ok": false, "reason": made.get("reason").cloned().unwrap_or(json!("error")), "message": "It could not be saved." });
+        }
+        if made.get("duplicateOf").is_some() {
+            return json!({ "ok": true, "id": made.get("id"), "duplicate": true, "dueTs": due_ts, "message": "Already on the follow-up list; nothing new was added." });
+        }
+        json!({
+            "ok": true,
+            "id": made.get("id").cloned().unwrap_or(Value::Null),
+            "dueTs": due_ts,
+            "message": follow_up_saved_message(due_ts, now),
+        })
+    }
+
+    fn close_follow_up(&mut self, what: &str, actor: &str) -> Value {
+        let Some(store) = self.store() else { return off(&self.reason) };
+        let rows = store.list_intentions(&json!({ "status": "open", "limit": 200 }));
+        match pick_follow_up_to_close(what, &rows) {
+            Ok(row) => {
+                let id = row.get("id").and_then(Value::as_i64).unwrap_or(0);
+                let res = store.resolve_intention(id, "done", actor, "follow_up");
+                let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                json!({
+                    "ok": ok,
+                    "id": id,
+                    "closed": row.get("what").cloned().unwrap_or(Value::Null),
+                    "message": if ok { format!("Closed: \"{}\". You will not bring it up again.", row.get("what").and_then(Value::as_str).unwrap_or("")) } else { "Could not close it.".to_string() },
+                })
+            }
+            Err(message) => message,
+        }
+    }
+
+    // ── reading ───────────────────────────────────────────────────────────
+
+    pub fn recall(&mut self, input: &Value) -> Value {
+        if !self.ensure_mut() {
+            return json!({ "ok": false, "enabled": false, "status": "NONE", "items": [], "text": "" });
+        }
+        let mind = input.get("mind").and_then(Value::as_str).filter(|m| super::config::MINDS.contains(m)).unwrap_or("voice");
+        let mut search_input = input.clone();
+        search_input["mind"] = json!(mind);
+        let result = {
+            let Some(store) = self.store() else {
+                return json!({ "ok": false, "enabled": false, "status": "NONE", "items": [], "text": "" });
+            };
+            self.search.recall(store, &search_input)
+        };
+        let ids: Vec<i64> = result
+            .get("items")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|i| i.get("kind").and_then(Value::as_str) == Some("memory"))
+                    .filter_map(|i| i.get("id").and_then(Value::as_i64))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !ids.is_empty() {
+            if let Some(store) = self.store() {
+                store.mark_used(&ids, mind, false);
+            }
+        }
+        let text = format_recall(&result, mind, input.get("forPrompt").and_then(Value::as_bool).unwrap_or(false));
+        json!({
+            "ok": true,
+            "status": result.get("status").cloned().unwrap_or(json!("NONE")),
+            "items": result.get("items").cloned().unwrap_or(json!([])),
+            "text": text,
+            "tookMs": result.get("tookMs").cloned().unwrap_or(json!(0)),
+        })
+    }
+
+    pub fn recall_pack(&mut self, input: &Value) -> Value {
+        if !self.ensure_mut() {
+            return off(&self.reason);
+        }
+        if input.get("question").and_then(Value::as_str).unwrap_or("").trim().is_empty() {
+            return json!({ "ok": false, "reason": "empty" });
+        }
+        // shortcut: the recall agent's prompt packing is not wired to SQLite
+        // yet; the literal search below is the on-PC fallback.
+        let recall = self.recall(&json!({ "query": input.get("question"), "queryEn": input.get("keywords"), "mind": "voice", "characterId": input.get("characterId") }));
+        json!({ "ok": true, "agent": false, "reason": if recall.get("status").and_then(Value::as_str) == Some("NONE") { "empty_memory" } else { "no_llm" }, "stats": recall })
+    }
+
+    pub fn recall_finish(&mut self, _input: &Value) -> Value {
+        if !self.ensure_mut() {
+            return off(&self.reason);
+        }
+        json!({ "ok": false, "reason": "no_pending" })
+    }
+
+    pub fn recall_usage(&mut self, _input: &Value) -> Value {
+        if !self.ensure_mut() {
+            return off(&self.reason);
+        }
+        json!({ "ok": true, "paused": self.store().map(|s| s.is_paused()).unwrap_or(false), "asks": 0, "pending": 0 })
+    }
+
+    pub fn context_block(&mut self, input: &Value) -> Value {
+        if !self.ensure_mut() {
+            return json!({ "ok": false, "enabled": false, "text": "" });
+        }
+        let mind = input.get("mind").and_then(Value::as_str).filter(|m| super::config::MINDS.contains(m)).unwrap_or("voice").to_string();
+        let exclude = match (input.get("channel").and_then(Value::as_str), input.get("sessionId").and_then(Value::as_str)) {
+            (Some(channel), Some(session)) if !channel.is_empty() && !session.is_empty() => Some(session_key(channel, session)),
+            _ => None,
+        };
+        let Some(store) = self.store() else { return json!({ "ok": false, "enabled": false, "text": "" }) };
+        let card = MemoryContext::new(store).state_card(&StateCardInput {
+            mind,
+            character_id: input.get("characterId").and_then(Value::as_str).map(str::to_string),
+            now: Some(now_ms()),
+            exclude_session: exclude,
+            with_rules: input.get("withRules").and_then(Value::as_bool),
+            profile: input.get("profile").and_then(Value::as_bool),
+        });
+        let mut answer = json!({ "ok": true });
+        if let (Value::Object(a), Value::Object(c)) = (&mut answer, card) {
+            a.extend(c);
+        }
         answer
     }
 
-    /// Not ported: no store to write to.
-    pub fn follow_up(&self, _input: &Value) -> Value {
-        let mut answer = off("driver");
-        answer["message"] = json!("Memory is off.");
-        answer
+    pub fn due_intentions(&mut self, input: &Value) -> Value {
+        if !self.ensure_mut() {
+            return json!({ "ok": false, "enabled": false, "text": "", "items": [] });
+        }
+        let Some(store) = self.store() else { return json!({ "ok": false, "enabled": false, "text": "", "items": [] }) };
+        if store.is_paused() {
+            return json!({ "ok": true, "text": "", "items": [] });
+        }
+        let character_id = input.get("characterId").and_then(Value::as_str);
+        let ahead = input.get("aheadMs").and_then(Value::as_i64).unwrap_or(0);
+        let block = MemoryContext::new(store).due_block(character_id, Some(now_ms()), ahead);
+        let ids: Vec<i64> = block.get("ids").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
+        if input.get("surface").and_then(Value::as_bool).unwrap_or(false) {
+            for id in &ids {
+                store.mark_intention_surfaced(*id);
+            }
+        }
+        let items: Vec<Value> = ids.iter().filter_map(|id| store.get_intention(*id)).collect();
+        json!({ "ok": true, "text": block.get("text").cloned().unwrap_or(json!("")), "items": items })
     }
 
-    /// Not ported: no search index.
-    pub fn recall(&self, _input: &Value) -> Value {
-        json!({ "ok": false, "enabled": false, "status": "NONE", "items": [], "text": "" })
+    // ── Memory page (UI) ──────────────────────────────────────────────────
+
+    pub fn list_memories(&mut self, filter: &Value) -> Value {
+        if !self.ensure_mut() {
+            let mut answer = off(&self.reason);
+            answer["items"] = json!([]);
+            return answer;
+        }
+        let rows: Vec<Value> = self
+            .store()
+            .map(|s| s.list_memories(filter))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut m| {
+                let triggers = parse_json(m.get("triggers").and_then(Value::as_str).unwrap_or("[]"), json!([]));
+                m["triggers"] = triggers;
+                m
+            })
+            .collect();
+        json!({ "ok": true, "items": rows })
     }
 
-    /// Not ported: backups need a live database.
-    pub fn backup(&self) -> Value {
-        off("driver")
+    pub fn memory_detail(&mut self, id: i64) -> Value {
+        if !self.ensure_mut() {
+            return off(&self.reason);
+        }
+        let Some(store) = self.store() else { return off(&self.reason) };
+        let Some(mut memory) = store.get_memory(id) else { return json!({ "ok": false, "reason": "not_found" }) };
+        memory["triggers"] = parse_json(memory.get("triggers").and_then(Value::as_str).unwrap_or("[]"), json!([]));
+        json!({
+            "ok": true,
+            "memory": memory,
+            "evidence": store.get_evidence(id),
+            "history": store.list_audit(Some("memory"), Some(id), 30),
+        })
+    }
+
+    pub fn update_memory(&mut self, id: i64, patch: &Value) -> Value {
+        if !self.ensure_mut() {
+            return off(&self.reason);
+        }
+        self.store().map(|s| s.update_memory(id, patch, "user")).unwrap_or_else(|| off(&self.reason))
+    }
+
+    pub fn set_pinned(&mut self, id: i64, pinned: bool) -> Value {
+        if !self.ensure_mut() {
+            return off(&self.reason);
+        }
+        self.store().map(|s| s.set_pinned(id, pinned, "user")).unwrap_or_else(|| off(&self.reason))
+    }
+
+    pub fn forget_memory(&mut self, id: i64, hard: bool) -> Value {
+        if !self.ensure_mut() {
+            return off(&self.reason);
+        }
+        self.store().map(|s| s.forget_memory(id, hard, "user", "memory_page")).unwrap_or_else(|| off(&self.reason))
+    }
+
+    pub fn list_intentions(&mut self, filter: &Value) -> Value {
+        if !self.ensure_mut() {
+            let mut answer = off(&self.reason);
+            answer["items"] = json!([]);
+            return answer;
+        }
+        json!({ "ok": true, "items": self.store().map(|s| s.list_intentions(filter)).unwrap_or_default() })
+    }
+
+    pub fn add_intention(&mut self, input: &Value) -> Value {
+        if !self.ensure_mut() {
+            return off(&self.reason);
+        }
+        let mut data = input.clone();
+        if data.get("createdBy").is_none() {
+            data["createdBy"] = json!("user");
+        }
+        data["actor"] = json!("user");
+        self.store().map(|s| s.add_intention(&data)).unwrap_or_else(|| off(&self.reason))
+    }
+
+    pub fn resolve_intention(&mut self, id: i64, status: &str) -> Value {
+        if !self.ensure_mut() {
+            return off(&self.reason);
+        }
+        self.store().map(|s| s.resolve_intention(id, status, "user", "")).unwrap_or_else(|| off(&self.reason))
+    }
+
+    pub fn list_sessions(&mut self, filter: &Value) -> Value {
+        if !self.ensure_mut() {
+            let mut answer = off(&self.reason);
+            answer["items"] = json!([]);
+            return answer;
+        }
+        json!({ "ok": true, "items": self.store().map(|s| s.list_sessions(filter)).unwrap_or_default() })
+    }
+
+    pub fn session_turns(&mut self, key: &str, opts: &Value) -> Value {
+        if !self.ensure_mut() {
+            let mut answer = off(&self.reason);
+            answer["items"] = json!([]);
+            return answer;
+        }
+        let Some(store) = self.store() else { return off(&self.reason) };
+        let limit = opts.get("limit").and_then(Value::as_u64).unwrap_or(500).min(2000) as usize;
+        json!({
+            "ok": true,
+            "session": store.get_session(key),
+            "items": store.get_turns(key, 0, limit),
+            "episodes": store::query(store.conn(), "select * from episodes where session_id = ? order by start_ts", &[json!(key)]).unwrap_or_default(),
+        })
+    }
+
+    pub fn set_paused(&mut self, paused: bool) -> Value {
+        if !self.ensure_mut() {
+            return off(&self.reason);
+        }
+        if let Some(store) = self.store() {
+            store.set_paused(paused, "user");
+        }
+        json!({ "ok": true, "paused": paused })
+    }
+
+    pub fn set_digest_enabled(&mut self, enabled: bool) -> Value {
+        if !self.ensure_mut() {
+            return off(&self.reason);
+        }
+        if let Some(store) = self.store() {
+            store.set_meta("digest_enabled", if enabled { "1" } else { "0" });
+        }
+        json!({ "ok": true })
+    }
+
+    // ── character side record ────────────────────────────────────────────
+
+    pub fn character_event(&mut self, input: &Value) -> Value {
+        if !self.ensure_mut() {
+            return off(&self.reason);
+        }
+        self.store().map(|s| s.add_character_event(input)).unwrap_or_else(|| off(&self.reason))
+    }
+
+    pub fn character_events(&mut self, filter: &Value) -> Value {
+        if !self.ensure_mut() {
+            let mut answer = off(&self.reason);
+            answer["items"] = json!([]);
+            return answer;
+        }
+        json!({ "ok": true, "items": self.store().map(|s| s.list_character_events(filter)).unwrap_or_default() })
+    }
+
+    // ── export and backup ────────────────────────────────────────────────
+
+    pub fn export_to(&mut self, file: &Path) -> Value {
+        if !self.ensure_mut() {
+            return off(&self.reason);
+        }
+        let Some(store) = self.store() else { return off(&self.reason) };
+        let data = store.export_all(now_ms());
+        match std::fs::write(file, serde_json::to_string_pretty(&data).unwrap_or_default()) {
+            Ok(()) => {
+                store.audit("user", "export", "store", None, None, None, None);
+                json!({ "ok": true, "file": file.to_string_lossy() })
+            }
+            Err(err) => json!({ "ok": false, "reason": err.to_string() }),
+        }
+    }
+
+    pub fn backup(&mut self) -> Value {
+        if !self.ensure_mut() {
+            return off(&self.reason);
+        }
+        let (Some(base), Some(store)) = (self.base_dir(), self.store()) else { return off(&self.reason) };
+        let now = now_ms();
+        match db::backup_now(&store.db, &base, now, self.mirror_dir().as_deref()) {
+            Ok(made) => {
+                store.set_meta("last_backup_at", &now.to_string());
+                let mut answer = made;
+                answer["ok"] = json!(true);
+                answer
+            }
+            Err(reason) => json!({ "ok": false, "reason": reason }),
+        }
     }
 }

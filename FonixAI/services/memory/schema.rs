@@ -336,6 +336,20 @@ pub trait MigrationTarget {
     fn set_user_version(&mut self, version: i64) -> Result<(), String>;
 }
 
+impl MigrationTarget for super::db::MemoryDb {
+    fn exec(&mut self, sql: &str) -> Result<(), String> {
+        self.conn.execute_batch(sql).map_err(|e| e.to_string())
+    }
+
+    fn user_version(&mut self) -> Result<i64, String> {
+        self.conn.query_row("pragma user_version", [], |row| row.get(0)).map_err(|e| e.to_string())
+    }
+
+    fn set_user_version(&mut self, version: i64) -> Result<(), String> {
+        self.conn.execute_batch(&format!("pragma user_version = {version}")).map_err(|e| e.to_string())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MigrateResult {
     pub from: i64,
@@ -343,16 +357,24 @@ pub struct MigrateResult {
     pub applied: i64,
 }
 
-/// Brings the database to the current version. Each migration should be one
-/// transaction on the target side (exec + set_user_version together).
+/// Brings the database to the current version. Each migration is one
+/// transaction (exec + user_version together), as in the JS.
 pub fn migrate<T: MigrationTarget + ?Sized>(db: &mut T) -> Result<MigrateResult, String> {
     let from = db.user_version()?;
     let list = migrations();
     let mut applied = 0i64;
     let mut v = from;
     while v < list.len() as i64 {
-        db.exec(&list[v as usize])?;
-        db.set_user_version(v + 1)?;
+        db.exec("begin")?;
+        if let Err(err) = db.exec(&list[v as usize]) {
+            let _ = db.exec("rollback");
+            return Err(err);
+        }
+        if let Err(err) = db.set_user_version(v + 1) {
+            let _ = db.exec("rollback");
+            return Err(err);
+        }
+        db.exec("commit")?;
         applied += 1;
         v += 1;
     }
