@@ -336,6 +336,40 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
             json!({ "ok": true })
         }
 
+        // ── desktop presence / gesture (UI hooks read `.prefs.enabled`) ─────
+        "presence:get-state" => presence_state(),
+        "presence:set-prefs" => {
+            let patch = args.first().cloned().unwrap_or(json!({}));
+            let mut prefs = kv_read("presence-prefs")
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({}));
+            if patch.is_object() {
+                if let Some(enabled) = patch.get("enabled").and_then(Value::as_bool) {
+                    prefs["enabled"] = json!(enabled);
+                }
+                prefs["wallpaper"] = json!(false);
+                kv_write("presence-prefs", prefs);
+            }
+            presence_state()
+        }
+        "presence:command" | "presence:snapshot" | "presence:frame"
+        | "presence:host-ready" | "presence:host-config" | "presence:go-desktop"
+        | "presence:open-main" => json!({ "ok": true }),
+        "gesture:get-state" => gesture_state(),
+        "gesture:start" | "gesture:stop" => json!({ "ok": false, "error": "Gesture control is not available in this build." }),
+        "gesture:set-prefs" => {
+            let patch = args.first().cloned().unwrap_or(json!({}));
+            if let Some(reach) = patch.get("reach").and_then(Value::as_str) {
+                if matches!(reach, "near" | "medium" | "far") {
+                    kv_write("gesture-reach", json!(reach));
+                }
+            }
+            if let Some(natural) = patch.get("naturalScroll").and_then(Value::as_bool) {
+                kv_write("gesture-natural-scroll", json!(natural));
+            }
+            gesture_state()
+        }
+
         // ── clipboard ───────────────────────────────────────────────────────
         "clipboard-read" => json!({
             "text": clipboard_read_text(),
@@ -458,6 +492,38 @@ fn write_bootstrap_file(args: &[Value]) -> Value {
         Ok(()) => json!({ "success": true, "path": path.to_string_lossy() }),
         Err(e) => json!({ "success": false, "error": e.to_string() }),
     }
+}
+
+fn presence_state() -> Value {
+    let prefs = kv_read("presence-prefs").unwrap_or_else(|| json!({}));
+    let enabled = prefs.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    json!({
+        "prefs": {
+            "enabled": enabled,
+            "size": "m",
+            "wallpaper": false,
+            "show": "always",
+            "hideInCalls": true,
+        },
+        "supported": { "overlay": false, "wallpaper": false },
+        "overlay": false,
+        "wallpaper": { "status": "unsupported", "error": null },
+    })
+}
+
+fn gesture_state() -> Value {
+    let reach = kv_read("gesture-reach")
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| "medium".to_string());
+    let natural = kv_read("gesture-natural-scroll")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    json!({
+        "phase": "off",
+        "prefs": { "reach": reach, "naturalScroll": natural },
+        "error": "",
+        "delegate": "",
+    })
 }
 
 fn ptt_state() -> Value {
