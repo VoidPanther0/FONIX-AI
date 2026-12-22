@@ -4,7 +4,12 @@
 // result. Spawning the shells and killing their process tree is not ported.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
@@ -532,6 +537,282 @@ pub fn create_windows_shell_run(command: &str, cwd: Option<&Path>, timeout_ms: u
     } else {
         raw.spawn_error = Some("shell execution is not available in this build".to_string());
     }
+    to_exec_result(&raw)
+}
+
+// ── Spawning (the host side of os_exec) ─────────────────────────────────────
+
+/// Cancel handle for one running command: the worker fills in the pid, and
+/// `cancel` sets the flag and kills the process tree.
+#[derive(Clone, Default)]
+pub struct RunControl {
+    pub pid: Arc<Mutex<Option<u32>>>,
+    pub cancelled: Arc<AtomicBool>,
+}
+
+impl RunControl {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+fn home_dir() -> std::path::PathBuf {
+    std::env::var_os("USERPROFILE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+fn powershell_exe() -> std::path::PathBuf {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    Path::new(&root)
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe")
+}
+
+fn cmd_exe() -> String {
+    std::env::var("ComSpec").unwrap_or_else(|_| {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+        format!("{root}\\System32\\cmd.exe")
+    })
+}
+
+/// Kill the shell and everything it started (`taskkill /T /F`).
+pub fn kill_tree(pid: u32) {
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/pid", &pid.to_string(), "/T", "/F"]);
+    crate::hide_console(&mut cmd);
+    let _ = cmd.status();
+}
+
+pub fn cancel(control: &RunControl) {
+    control.cancelled.store(true, Ordering::SeqCst);
+    let pid = *control.pid.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pid) = pid {
+        kill_tree(pid);
+    }
+}
+
+fn read_capped<R: Read + Send + 'static>(
+    mut reader: R,
+    sender: std::sync::mpsc::Sender<(bool, String)>,
+    is_stderr: bool,
+) {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 65536];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                // Keep draining after the cap so the child never blocks on a full pipe.
+                if buf.len() < MAX_CAPTURE_BYTES {
+                    let take = (MAX_CAPTURE_BYTES - buf.len()).min(read);
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = sender.send((is_stderr, String::from_utf8_lossy(&buf).into_owned()));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_process(
+    file: &str,
+    args: &[&str],
+    verbatim_tail: Option<String>,
+    env_extra: Option<(&str, &str)>,
+    cwd: &Path,
+    timeout_ms: u64,
+    control: &RunControl,
+) -> RawRun {
+    let mut cmd = Command::new(file);
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(tail) = verbatim_tail {
+        // Node's windowsVerbatimArguments: the tail keeps its own quotes.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.raw_arg(tail);
+        }
+        #[cfg(not(windows))]
+        cmd.arg(tail);
+    }
+    if let Some((key, value)) = env_extra {
+        cmd.env(key, value);
+    }
+    crate::hide_console(&mut cmd);
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return RawRun {
+                spawn_error: Some(error.to_string()),
+                timeout_ms,
+                ..RawRun::default()
+            };
+        }
+    };
+    let pid = child.id();
+    *control.pid.lock().unwrap_or_else(|e| e.into_inner()) = Some(pid);
+
+    let (sender, receiver) = std::sync::mpsc::channel::<(bool, String)>();
+    if let Some(stdout) = child.stdout.take() {
+        let sender = sender.clone();
+        std::thread::spawn(move || read_capped(stdout, sender, false));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        let sender = sender.clone();
+        std::thread::spawn(move || read_capped(stderr, sender, true));
+    }
+    drop(sender);
+
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(1000));
+    let mut exit_code: Option<i32> = None;
+    let mut timed_out = false;
+    loop {
+        if control.cancelled.load(Ordering::SeqCst) || Instant::now() >= deadline {
+            timed_out = !control.cancelled.load(Ordering::SeqCst);
+            kill_tree(pid);
+            let _ = child.wait();
+            // Electron reports a killed command with a null exit code.
+            exit_code = None;
+            break;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                exit_code = status.code();
+                break;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => break,
+        }
+    }
+
+    // One short grace period after exit, then give up on pipes a grandchild may
+    // still hold open (Electron's EXIT_GRACE_MS behavior).
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let grace = Instant::now() + Duration::from_millis(EXIT_GRACE_MS);
+    let mut pending = 2;
+    while pending > 0 {
+        let left = grace.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match receiver.recv_timeout(left) {
+            Ok((is_stderr, text)) => {
+                if is_stderr {
+                    stderr = text;
+                } else {
+                    stdout = text;
+                }
+                pending -= 1;
+            }
+            Err(_) => break,
+        }
+    }
+
+    RawRun {
+        stdout,
+        stderr,
+        exit_code,
+        timed_out,
+        cancelled: control.cancelled.load(Ordering::SeqCst),
+        spawn_error: None,
+        setup_error: None,
+        shell: String::new(),
+        fell_back_from: None,
+        ps_reason: None,
+        timeout_ms,
+    }
+}
+
+fn run_in_shell(shell: &str, script: &str, cwd: &Path, timeout_ms: u64, control: &RunControl) -> RawRun {
+    if shell == "powershell" {
+        let exe = powershell_exe();
+        let args = [
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            POWERSHELL_WRAPPER,
+        ];
+        run_process(
+            &exe.to_string_lossy(),
+            &args,
+            None,
+            Some((COMMAND_ENV_VAR, script)),
+            cwd,
+            timeout_ms,
+            control,
+        )
+    } else {
+        run_process(
+            &cmd_exe(),
+            &["/d", "/s", "/c"],
+            Some(format!("\"{script}\"")),
+            None,
+            cwd,
+            timeout_ms,
+            control,
+        )
+    }
+}
+
+/// Runs one command to completion: classify the shell, spawn it, fall back to
+/// cmd when PowerShell stopped before running anything, then shape the result
+/// like the old IPC handler (`to_exec_result`).
+pub fn run_windows_command(command: &str, cwd: Option<&Path>, timeout_ms: u64, control: &RunControl) -> Value {
+    let env: HashMap<String, String> = std::env::vars().collect();
+    let plan = classify_windows_command(command, &env);
+    let shell = plan["shell"].as_str().unwrap_or("powershell").to_string();
+    let script = plan["script"].as_str().unwrap_or(command).to_string();
+    let cwd = cwd.map(Path::to_path_buf).unwrap_or_else(home_dir);
+    let started = Instant::now();
+    let remaining =
+        || timeout_ms.saturating_sub(started.elapsed().as_millis() as u64).max(1000);
+
+    let mut raw = if !cwd.is_dir() {
+        RawRun {
+            shell: shell.clone(),
+            timeout_ms,
+            setup_error: Some(format!(
+                "Working directory does not exist: {}. Omit workingDir or pass a folder that exists.",
+                cwd.display()
+            )),
+            ..RawRun::default()
+        }
+    } else {
+        run_in_shell(&shell, &script, &cwd, remaining(), control)
+    };
+    raw.shell = shell.clone();
+    raw.timeout_ms = timeout_ms;
+
+    let mut fell_back_from = None;
+    let mut ps_reason = None;
+    if shell == "powershell" && !raw.timed_out && !raw.cancelled {
+        let stopped_before_running =
+            matches!(raw.exit_code, Some(PS_EXIT_PARSE_ERROR) | Some(PS_EXIT_NOT_FOUND));
+        let is_our_marker =
+            raw.stderr.contains(PARSE_ERROR_MARKER) || raw.stderr.contains(NOT_FOUND_MARKER);
+        if stopped_before_running && is_our_marker && remaining() >= MIN_FALLBACK_BUDGET_MS {
+            ps_reason = Some(clean_powershell_stderr(&raw.stderr));
+            let mut cmd_raw = run_in_shell("cmd", command, &cwd, remaining(), control);
+            cmd_raw.shell = "cmd".to_string();
+            cmd_raw.timeout_ms = timeout_ms;
+            fell_back_from = Some("powershell".to_string());
+            raw = cmd_raw;
+        }
+    }
+    raw.fell_back_from = fell_back_from;
+    raw.ps_reason = ps_reason;
     to_exec_result(&raw)
 }
 

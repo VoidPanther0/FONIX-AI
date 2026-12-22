@@ -202,6 +202,57 @@ pub trait JsonPoster {
     ) -> PostResult;
 }
 
+/// Real HTTP through curl.exe (ships with Windows), like the host's http-fetch.
+pub struct CurlPoster;
+
+impl JsonPoster for CurlPoster {
+    fn post_json(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &Value,
+        timeout_ms: u64,
+    ) -> PostResult {
+        let max_time = (timeout_ms / 1000).max(1).to_string();
+        let mut cmd = std::process::Command::new("curl.exe");
+        cmd.args([
+            "-sS",
+            "-L",
+            "--max-time",
+            max_time.as_str(),
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-w",
+            "\n__STATUS__%{http_code}",
+        ]);
+        for (key, value) in headers {
+            cmd.arg("-H").arg(format!("{key}: {value}"));
+        }
+        cmd.arg("--data-binary").arg(body.to_string()).arg(url);
+        crate::hide_console(&mut cmd);
+        match cmd.output() {
+            Ok(out) => {
+                let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                let (data_text, status) = match text.rsplit_once("\n__STATUS__") {
+                    Some((data, status)) => (data.to_string(), status.trim().parse::<u16>().unwrap_or(0)),
+                    None => (text, 0),
+                };
+                if status == 0 && !out.status.success() {
+                    return PostResult {
+                        status: 0,
+                        data: None,
+                        error: Some(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+                    };
+                }
+                PostResult { status, data: serde_json::from_str(&data_text).ok(), error: None }
+            }
+            Err(error) => PostResult { status: 0, data: None, error: Some(error.to_string()) },
+        }
+    }
+}
+
 /// No HTTP client is available here; every request fails like a dead network.
 pub struct UnavailablePoster;
 

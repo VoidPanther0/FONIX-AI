@@ -173,7 +173,9 @@ fn main() {
 }
 
 /// Single entry point for `window.electronAPI.invoke(channel, ...args)`.
-#[tauri::command]
+/// `async` so a blocking handler (curl, a shell command) runs off the main
+/// thread and a second IPC (e.g. system-cancel-command) can still arrive.
+#[tauri::command(async)]
 fn ipc(window: WebviewWindow, channel: String, args: Vec<Value>) -> Value {
     dispatch(&window, &channel, &args)
 }
@@ -389,10 +391,14 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
             }
             presence_state()
         }
+        // No presence overlay or gesture HUD exists in this host: these are
+        // one-way UI hooks, so acknowledge them like the Electron listeners did.
         "presence:command" | "presence:snapshot" | "presence:frame"
         | "presence:host-ready" | "presence:host-config" | "presence:go-desktop"
-        | "presence:open-main" => json!({ "ok": true }),
+        | "presence:open-main" | "presence:overlay-ready" | "presence:hit" => json!({ "ok": true }),
         "gesture:get-state" => gesture_state(),
+        "gesture:hud-init" => Value::Null,
+        "gesture:hud" => json!({ "ok": true }),
         "gesture:start" | "gesture:stop" => json!({ "ok": false, "error": "Gesture control is not available in this build." }),
         "gesture:set-prefs" => {
             let patch = args.first().cloned().unwrap_or(json!({}));
@@ -440,6 +446,18 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
             kv_write("load-dashboard-settings", args.first().cloned().unwrap_or(json!({})));
             json!(true)
         }
+
+        // ── misc host channels (app_handlers / system_handlers) ─────────────
+        // These start with get-/save- too, so they must win over the generic
+        // stores below.
+        "get-stored-user" | "get-openrouter-models" | "fetch-dashboard-data"
+        | "register-vertex-token" | "mcp-list" | "mcp-add" | "mcp-remove" | "mcp-test" => {
+            app_main::ipc::index::dispatch(channel, args).unwrap_or(Value::Null)
+        }
+        "system-fs-op" => system_fs_op(args),
+        "system-exec-command" => system_exec_command(args),
+        "system-cancel-command" => system_cancel_command(args),
+        "web-search" => web_search_channel(args),
 
         // ── generic local stores (settings and similar channels) ────────────
         // save-<x>, load-<x>, get-<x> and set-<x> share one key: <x>. The old
@@ -1597,12 +1615,19 @@ fn http_fetch(args: &[Value]) -> Value {
         Some(other) => Some(other.to_string()),
     };
 
+    // Optional shorter budget for shallow reachability checks (mcp-test).
+    let max_time = payload
+        .get("timeoutSec")
+        .and_then(Value::as_u64)
+        .unwrap_or(30)
+        .clamp(1, 300)
+        .to_string();
     let mut cmd = std::process::Command::new("curl.exe");
     cmd.args([
         "-sS",
         "-L",
         "--max-time",
-        "30",
+        max_time.as_str(),
         "-X",
         &method,
         "-w",
@@ -1636,6 +1661,362 @@ fn http_fetch(args: &[Value]) -> Value {
         }
         Err(e) => json!({ "error": e.to_string() }),
     }
+}
+
+// ── system-fs-op (Electron system-handlers.js) ─────────────────────────────
+
+/// JS `path.isAbsolute` on Windows also accepts rooted paths like `/x`.
+fn js_is_absolute(path: &str) -> bool {
+    Path::new(path).is_absolute() || path.starts_with('/') || path.starts_with('\\')
+}
+
+/// Drops the literal `${resolvedNotesPath}` / `$resolvedNotesPath` template
+/// the model sometimes emits, plus one following separator.
+fn strip_notes_placeholder(text: &str) -> String {
+    const BRACED: &str = "${resolvedNotesPath}";
+    const PLAIN: &str = "$resolvedNotesPath";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let (at, len) = match (rest.find(BRACED), rest.find(PLAIN)) {
+            (Some(braced), Some(plain)) if plain < braced => (plain, PLAIN.len()),
+            (Some(braced), _) => (braced, BRACED.len()),
+            (None, Some(plain)) => (plain, PLAIN.len()),
+            (None, None) => break,
+        };
+        out.push_str(&rest[..at]);
+        rest = &rest[at + len..];
+        if let Some(tail) = rest.strip_prefix('\\').or_else(|| rest.strip_prefix('/')) {
+            rest = tail;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Relative AI paths land in Documents\Fonix Data, exactly like Electron.
+fn resolve_fs_target(raw: &str) -> PathBuf {
+    let docs = documents_dir();
+    let stripped = strip_notes_placeholder(raw);
+    if stripped != raw {
+        if stripped.is_empty() {
+            return docs.join("Fonix Data");
+        }
+        return docs.join("Fonix Data").join(stripped);
+    }
+    if js_is_absolute(raw) {
+        return PathBuf::from(raw);
+    }
+    if raw.starts_with("Documents\\") || raw.starts_with("Documents/") {
+        docs.join(&raw["Documents\\".len()..])
+    } else if raw.starts_with("Fonix Data\\") || raw.starts_with("Fonix Data/") {
+        docs.join(raw)
+    } else {
+        docs.join("Fonix Data").join(raw)
+    }
+}
+
+/// Native yes/no for deletes outside the app data folder. The path travels in
+/// an environment variable, so it can never become PowerShell code.
+fn confirm_delete(path: &str) -> bool {
+    const SCRIPT: &str = r#"Add-Type -AssemblyName System.Windows.Forms
+$r = [System.Windows.Forms.MessageBox]::Show("Fonix wants to permanently delete:" + [Environment]::NewLine + $env:FONIX_CONFIRM_DETAIL, "Fonix", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+if ($r -eq [System.Windows.Forms.DialogResult]::Yes) { [Console]::Out.Write('yes') }"#;
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", SCRIPT]);
+    cmd.env("FONIX_CONFIRM_DETAIL", path);
+    hide_console(&mut cmd);
+    match cmd.output() {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).trim() == "yes",
+        Err(_) => false,
+    }
+}
+
+fn system_fs_op(args: &[Value]) -> Value {
+    match fs_op(args) {
+        Ok(value) => value,
+        Err(error) => json!({ "success": false, "error": error }),
+    }
+}
+
+fn fs_op(args: &[Value]) -> Result<Value, String> {
+    use services::ipc_policy;
+    let payload = args
+        .first()
+        .ok_or_else(|| "system-fs-op: payload must be an object".to_string())?;
+    let raw = ipc_policy::as_object(payload, "system-fs-op").map_err(|error| error.message)?;
+    let operation = ipc_policy::as_string(raw.get("operation"), "operation", 32, false)
+        .map_err(|error| error.message)?
+        .unwrap_or_default();
+    let target_path = ipc_policy::as_string(raw.get("path"), "path", ipc_policy::MAX_PATH, false)
+        .map_err(|error| error.message)?
+        .unwrap_or_default();
+    let dest = ipc_policy::as_string(raw.get("dest"), "dest", ipc_policy::MAX_PATH, true)
+        .map_err(|error| error.message)?;
+    let content = match raw.get("content") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => {
+            if text.chars().count() > ipc_policy::MAX_CONTENT {
+                return Err("content is too large".to_string());
+            }
+            Some(text.clone())
+        }
+        Some(_) => return Err("content must be a string".to_string()),
+    };
+
+    let app_paths = ipc_policy::AppPaths {
+        user_data_dir: Some(data_dir()),
+        ..Default::default()
+    };
+    let resolved = ipc_policy::assert_fs_allowed(&app_paths, &resolve_fs_target(&target_path), &operation)
+        .map_err(|error| error.message)?;
+    let resolved_dest = match dest.as_deref() {
+        Some(dest) => Some(
+            ipc_policy::assert_fs_allowed(&app_paths, &resolve_fs_target(dest), "write-file")
+                .map_err(|error| error.message)?,
+        ),
+        None => None,
+    };
+
+    if operation == "delete" {
+        let data_root = documents_dir().join("Fonix Data");
+        if !ipc_policy::is_inside(&ipc_policy::real_resolve(&resolved), &ipc_policy::real_resolve(&data_root))
+            && !confirm_delete(&resolved.to_string_lossy())
+        {
+            return Err("Delete was denied by the user".to_string());
+        }
+    }
+
+    match operation.as_str() {
+        "read-dir" => {
+            let names: Vec<String> = fs::read_dir(&resolved)
+                .map_err(|error| error.to_string())?
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect();
+            Ok(json!(names))
+        }
+        "create-dir" => {
+            if !resolved.exists() {
+                fs::create_dir_all(&resolved).map_err(|error| error.to_string())?;
+            }
+            Ok(json!(true))
+        }
+        "write-file" => {
+            if let Some(parent) = resolved.parent() {
+                if !parent.exists() {
+                    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+                }
+            }
+            fs::write(&resolved, content.unwrap_or_default()).map_err(|error| error.to_string())?;
+            Ok(json!(true))
+        }
+        "read-file" => fs::read_to_string(&resolved)
+            .map(|text| json!(text))
+            .map_err(|error| error.to_string()),
+        "delete" => {
+            let result = if resolved.is_dir() {
+                fs::remove_dir_all(&resolved)
+            } else {
+                fs::remove_file(&resolved)
+            };
+            match result {
+                Ok(()) => Ok(json!(true)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(json!(true)),
+                Err(error) => Err(error.to_string()),
+            }
+        }
+        "exists" => Ok(json!(resolved.exists())),
+        "rename" => {
+            let dest = resolved_dest.ok_or_else(|| "dest is required".to_string())?;
+            fs::rename(&resolved, dest).map_err(|error| error.to_string())?;
+            Ok(json!(true))
+        }
+        "copy-file" => {
+            let dest = resolved_dest.ok_or_else(|| "dest is required".to_string())?;
+            fs::copy(&resolved, dest).map_err(|error| error.to_string())?;
+            Ok(json!(true))
+        }
+        _ => Ok(Value::Null),
+    }
+}
+
+// ── system-exec-command / system-cancel-command ────────────────────────────
+
+static ACTIVE_COMMANDS: OnceLock<Mutex<std::collections::HashMap<String, services::shell_runner::RunControl>>> =
+    OnceLock::new();
+static COMMAND_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn active_commands() -> &'static Mutex<std::collections::HashMap<String, services::shell_runner::RunControl>> {
+    ACTIVE_COMMANDS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Native yes/no before a command that can change or delete things. The
+/// command travels in an environment variable, never as script text.
+fn confirm_command(command: &str) -> bool {
+    const SCRIPT: &str = r#"Add-Type -AssemblyName System.Windows.Forms
+$r = [System.Windows.Forms.MessageBox]::Show("Fonix wants to run a command that can change or delete things:" + [Environment]::NewLine + [Environment]::NewLine + $env:FONIX_CONFIRM_DETAIL, "Fonix", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+if ($r -eq [System.Windows.Forms.DialogResult]::Yes) { [Console]::Out.Write('yes') }"#;
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", SCRIPT]);
+    cmd.env("FONIX_CONFIRM_DETAIL", command);
+    hide_console(&mut cmd);
+    match cmd.output() {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).trim() == "yes",
+        Err(_) => false,
+    }
+}
+
+fn system_exec_command(args: &[Value]) -> Value {
+    use services::ipc_policy;
+    let payload = match args.first() {
+        Some(payload) => payload,
+        None => return json!({ "success": false, "error": "system-exec-command: payload must be an object" }),
+    };
+    let raw = match ipc_policy::as_object(payload, "system-exec-command") {
+        Ok(raw) => raw.clone(),
+        Err(error) => return json!({ "success": false, "error": error.message }),
+    };
+    let command = match ipc_policy::as_string(raw.get("command"), "command", ipc_policy::MAX_COMMAND, false) {
+        Ok(Some(command)) => command,
+        Ok(None) => return json!({ "success": false, "error": "command is required" }),
+        Err(error) => return json!({ "success": false, "error": error.message }),
+    };
+    let command_id = match ipc_policy::as_string(raw.get("commandId"), "commandId", 128, true) {
+        Ok(id) => id,
+        Err(error) => return json!({ "success": false, "error": error.message }),
+    };
+    let working_dir = match ipc_policy::as_string(raw.get("workingDir"), "workingDir", ipc_policy::MAX_PATH, true) {
+        Ok(dir) => dir,
+        Err(error) => return json!({ "success": false, "error": error.message }),
+    };
+    if let Some(dir) = &working_dir {
+        if !Path::new(dir).is_dir() {
+            return json!({ "success": false, "error": "workingDir is not an existing directory" });
+        }
+    }
+    // Electron: Math.max(5000, Math.min(timeout || 30000, 300000)).
+    let timeout = raw
+        .get("timeout")
+        .and_then(Value::as_f64)
+        .filter(|timeout| timeout.is_finite())
+        .unwrap_or(30000.0);
+    let effective_timeout = (timeout as u64).clamp(5000, 300_000);
+    let resolved_id = command_id.unwrap_or_else(|| {
+        format!(
+            "cmd-{}-{}",
+            now_ms(),
+            COMMAND_COUNTER.fetch_add(1, Ordering::Relaxed)
+        )
+    });
+    if ipc_policy::is_dangerous_command(&command) && !confirm_command(&command) {
+        return json!({
+            "success": false,
+            "error": "Command was denied by the user",
+            "denied": true,
+            "commandId": resolved_id,
+        });
+    }
+
+    let control = services::shell_runner::RunControl::new();
+    active_commands()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(resolved_id.clone(), control.clone());
+
+    let (sender, receiver) = std::sync::mpsc::channel::<Value>();
+    let thread_id = resolved_id.clone();
+    let thread_control = control.clone();
+    std::thread::spawn(move || {
+        let mut result = services::shell_runner::run_windows_command(
+            &command,
+            working_dir.as_deref().map(Path::new),
+            effective_timeout,
+            &thread_control,
+        );
+        if let Some(map) = result.as_object_mut() {
+            map.insert("commandId".to_string(), Value::String(thread_id.clone()));
+        }
+        active_commands()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&thread_id);
+        let _ = sender.send(result);
+    });
+
+    match receiver.recv() {
+        Ok(result) => result,
+        Err(_) => json!({
+            "success": false,
+            "error": "Command runner stopped unexpectedly",
+            "commandId": resolved_id,
+        }),
+    }
+}
+
+fn system_cancel_command(args: &[Value]) -> Value {
+    use services::ipc_policy;
+    let payload = args.first().cloned().unwrap_or(Value::Null);
+    let raw = match ipc_policy::as_object(&payload, "system-cancel-command") {
+        Ok(raw) => raw.clone(),
+        Err(error) => return json!({ "success": false, "error": error.message }),
+    };
+    let command_id = match ipc_policy::as_string(raw.get("commandId"), "commandId", 128, false) {
+        Ok(Some(id)) => id,
+        Ok(None) => return json!({ "success": false, "error": "commandId is required" }),
+        Err(error) => return json!({ "success": false, "error": error.message }),
+    };
+    let control = active_commands()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&command_id)
+        .cloned();
+    let Some(control) = control else {
+        return json!({ "success": false, "commandId": command_id, "alreadyFinished": true });
+    };
+    services::shell_runner::cancel(&control);
+    json!({ "success": true, "commandId": command_id })
+}
+
+// ── web-search (services/web_search.rs over curl.exe) ──────────────────────
+
+fn kv_token(base: &str) -> String {
+    kv_read(base)
+        .or_else(|| kv_read(&format!("get-{base}")))
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn web_search_channel(args: &[Value]) -> Value {
+    let query = args
+        .first()
+        .and_then(|payload| payload.get("query"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if query.is_empty() {
+        return json!({ "error": "query is required" });
+    }
+    let keys = json!({
+        "gemini": kv_token("gemini-token"),
+        "anthropic": kv_token("anthropic-token"),
+        "openrouter": kv_token("openrouter-token"),
+    });
+    let poster = services::web_search::CurlPoster;
+    let result = services::web_search::search_with_own_keys(&keys, &query, &poster, now_ms() as f64, &|_line| {});
+    if result.get("ok").and_then(Value::as_bool) == Some(true) {
+        return json!({
+            "ok": true,
+            "text": result.get("text").cloned().unwrap_or_else(|| json!("")),
+            "sources": result.get("sources").cloned().unwrap_or_else(|| json!([])),
+        });
+    }
+    let reason = result.get("reason").and_then(Value::as_str).unwrap_or("");
+    json!({
+        "ok": false,
+        "error": if reason.is_empty() { services::web_search::failure_text(&result) } else { reason.to_string() },
+    })
 }
 
 // ── main.js lifecycle pieces ────────────────────────────────────────────────

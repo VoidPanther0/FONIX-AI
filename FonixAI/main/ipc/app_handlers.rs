@@ -104,7 +104,248 @@ pub fn handle(channel: &str, args: &[Value]) -> Option<Value> {
         "stonic-cloud-device-key-get" => Some(device_key_get()),
         "stonic-cloud-device-key-save" => Some(device_key_save(args)),
         "stonic-cloud-device-key-clear" => Some(device_key_clear()),
+        "get-stored-user" => Some(stored_user()),
+        "fetch-dashboard-data" => Some(json!({ "success": true, "data": {} })),
+        "register-vertex-token" => Some(register_vertex_token(args)),
+        "get-openrouter-models" => Some(openrouter_models()),
+        "mcp-list" | "mcp-add" | "mcp-remove" | "mcp-test" => Some(mcp_handle(channel, args)),
         _ => None,
+    }
+}
+
+// -- misc app channels (Electron app-handlers.js) ---------------------------
+
+fn json_file_read(file: &Path, fallback: Value) -> Value {
+    fs::read_to_string(file)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(fallback)
+}
+
+/// jsonWrite: pretty JSON through a temp file, so a crash mid-write does not
+/// truncate the registry.
+fn json_file_write(file: &Path, value: &Value) -> bool {
+    let Some(parent) = file.parent() else { return false };
+    if fs::create_dir_all(parent).is_err() {
+        return false;
+    }
+    let Ok(text) = serde_json::to_string_pretty(value) else { return false };
+    let tmp = file.with_file_name(format!(
+        "{}.tmp",
+        file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    ));
+    if fs::write(&tmp, text).is_err() {
+        return false;
+    }
+    fs::rename(&tmp, file).is_ok()
+}
+
+/// pickString: a plain string, or the first of these fields on an object.
+fn pick_string(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.trim().to_string(),
+        Some(Value::Object(map)) => ["token", "value", "apiKey", "key"]
+            .iter()
+            .find_map(|key| map.get(*key).and_then(Value::as_str))
+            .map(|text| text.trim().to_string())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// `get-stored-user`: the saved profile, with the signed-in account's email
+/// (and name when the profile has none) merged in; null when there is neither.
+fn stored_user() -> Value {
+    let mut profile = match json_file_read(&crate::data_dir().join("user_profile.json"), json!({})) {
+        Value::Object(map) => Value::Object(map),
+        _ => json!({}),
+    };
+    let session = current_session();
+    let user = session
+        .as_ref()
+        .and_then(|session| session.get("user"))
+        .filter(|user| user.is_object());
+    let Some(user) = user else {
+        return if profile.as_object().map(|map| map.is_empty()).unwrap_or(true) {
+            Value::Null
+        } else {
+            profile
+        };
+    };
+    let email = user.get("email").and_then(Value::as_str).unwrap_or("");
+    let token = session
+        .as_ref()
+        .and_then(|session| session.get("access_token"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let from_auth = account_profile::profile_from_auth(&json!({ "email": email, "token": token }));
+    let profile_name = profile
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string);
+    let name = profile_name
+        .or_else(|| from_auth.get("name").and_then(Value::as_str).map(str::to_string))
+        .or_else(|| {
+            user.get("user_metadata")
+                .and_then(|meta| meta.get("full_name"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    if let Some(map) = profile.as_object_mut() {
+        map.insert("email".to_string(), json!(email));
+        map.insert("name".to_string(), json!(name));
+    }
+    profile
+}
+
+/// `register-vertex-token`: the token goes to vertex_token.json, like Electron.
+fn register_vertex_token(args: &[Value]) -> Value {
+    let token = pick_string(args.first());
+    json_file_write(
+        &crate::data_dir().join("vertex_token.json"),
+        &json!({ "token": token, "updatedAt": now_ms() }),
+    );
+    json!({ "success": true })
+}
+
+/// The saved provider token: `gemini-token`, falling back to the old full
+/// channel name `get-gemini-token`.
+fn saved_token(base: &str) -> String {
+    crate::kv_read(base)
+        .or_else(|| crate::kv_read(&format!("get-{base}")))
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// `get-openrouter-models`: the OpenRouter model list, or `{ error }`.
+fn openrouter_models() -> Value {
+    let token = saved_token("openrouter-token");
+    if token.is_empty() {
+        return json!({ "error": "OpenRouter Key missing" });
+    }
+    let response = crate::http_fetch(&[json!({
+        "url": "https://openrouter.ai/api/v1/models",
+        "method": "GET",
+        "headers": {
+            "Authorization": format!("Bearer {token}"),
+            "HTTP-Referer": "http://localhost:45678",
+            "X-Title": "Fonix",
+        },
+    })]);
+    if response.get("success").and_then(Value::as_bool) != Some(true) {
+        let why = response
+            .get("error")
+            .and_then(Value::as_str)
+            .filter(|why| !why.is_empty())
+            .unwrap_or("Could not reach OpenRouter");
+        return json!({ "error": why });
+    }
+    let text = response.get("data").and_then(Value::as_str).unwrap_or("");
+    match serde_json::from_str::<Value>(text) {
+        Ok(data) => data,
+        Err(error) => json!({ "error": format!("OpenRouter returned invalid JSON: {error}") }),
+    }
+}
+
+// -- MCP registry (plain JSON in the user-data folder, like Electron) --------
+
+fn mcp_file() -> std::path::PathBuf {
+    crate::data_dir().join("mcp_servers.json")
+}
+
+fn mcp_servers() -> Vec<Value> {
+    match json_file_read(&mcp_file(), json!([])) {
+        Value::Array(items) => items,
+        _ => Vec::new(),
+    }
+}
+
+fn mcp_name(item: &Value) -> String {
+    item.get("name")
+        .or_else(|| item.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+fn mcp_handle(channel: &str, args: &[Value]) -> Value {
+    match channel {
+        "mcp-list" => json!(mcp_servers()),
+        "mcp-add" => {
+            let entry = args.first().filter(|value| value.is_object()).cloned().unwrap_or_else(|| json!({}));
+            let name = mcp_name(&entry);
+            if name.is_empty() {
+                return json!({ "success": false, "error": "A server name is required." });
+            }
+            let mut servers: Vec<Value> = mcp_servers().into_iter().filter(|item| mcp_name(item) != name).collect();
+            servers.push(entry);
+            json_file_write(&mcp_file(), &json!(servers));
+            json!({ "success": true, "servers": servers })
+        }
+        "mcp-remove" => {
+            let name = pick_string(args.first());
+            let servers: Vec<Value> = mcp_servers().into_iter().filter(|item| mcp_name(item) != name).collect();
+            json_file_write(&mcp_file(), &json!(servers));
+            json!({ "success": true, "servers": servers })
+        }
+        "mcp-test" => mcp_test(args.first()),
+        _ => Value::Null,
+    }
+}
+
+/// `command` on PATH (with PATHEXT), like Electron's shallow check.
+fn command_on_path(command: &str) -> bool {
+    if Path::new(command).exists() {
+        return true;
+    }
+    let exts: Vec<String> = std::env::var("PATHEXT")
+        .unwrap_or_else(|_| ".EXE;.CMD;.BAT".to_string())
+        .split(';')
+        .map(|ext| ext.to_ascii_lowercase())
+        .collect();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|dir| {
+        if dir.as_os_str().is_empty() {
+            return false;
+        }
+        dir.join(command).exists()
+            || exts.iter().any(|ext| dir.join(format!("{command}{ext}")).exists())
+    })
+}
+
+/// Shallow check: a url server is fetched once, a command server only has to
+/// exist on PATH (it is not launched).
+fn mcp_test(value: Option<&Value>) -> Value {
+    let name = pick_string(value);
+    let stored = mcp_servers().into_iter().find(|item| mcp_name(item) == name);
+    let entry = stored.or_else(|| value.filter(|value| value.is_object()).cloned());
+    let Some(entry) = entry else {
+        return json!({ "success": false, "error": "MCP server not found." });
+    };
+    let url = entry.get("url").and_then(Value::as_str).unwrap_or("");
+    if !url.is_empty() {
+        let response = crate::http_fetch(&[json!({ "url": url, "method": "GET", "timeoutSec": 5 })]);
+        if response.get("success").and_then(Value::as_bool) == Some(true) {
+            let status = response.get("status").and_then(Value::as_u64).unwrap_or(0);
+            return json!({ "success": true, "message": format!("Reachable (HTTP {status}).") });
+        }
+        let why = response
+            .get("error")
+            .and_then(Value::as_str)
+            .filter(|why| !why.is_empty())
+            .unwrap_or("network error");
+        return json!({ "success": false, "error": format!("Cannot reach {url}: {why}") });
+    }
+    let command = entry.get("command").and_then(Value::as_str).unwrap_or("");
+    if command.is_empty() {
+        return json!({ "success": false, "error": "No command or url configured." });
+    }
+    if command_on_path(command) {
+        json!({ "success": true, "message": "Command found (server was not launched)." })
+    } else {
+        json!({ "success": false, "error": format!("Command not found: {command}") })
     }
 }
 
