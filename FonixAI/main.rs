@@ -492,6 +492,12 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
                 .unwrap_or(Value::Null)
         }
 
+        // ── awareness (services/awareness_manager.rs; emits awareness:event) ──
+        other if other.starts_with("awareness:") => {
+            app_main::ipc::awareness_handlers::handle_with_app(other, args, window.app_handle())
+                .unwrap_or(Value::Null)
+        }
+
         // ── remote control (services/remote_control.rs) ─────────────────────
         "remote-control-start" | "remote-control-stop" | "remote-control-status" => {
             services::remote_control::handle(channel).unwrap_or(Value::Null)

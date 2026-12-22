@@ -368,6 +368,7 @@
       "stonic-access-refreshed",
       "stonic-license-changed",
       "startup:launch",
+      "awareness:event",
       "subagent:event",
       "voice-beta:state",
       "voice-beta:work",
