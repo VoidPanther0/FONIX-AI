@@ -2,7 +2,8 @@
 //
 // Finds the Python and Tesseract for the computer-use sidecar, describes what
 // is missing, restores the user's cursor scheme and kills a sidecar's whole
-// process tree. The pyvenv.cfg home repair from python-runtime.js is not ported.
+// process tree. A bundled venv built against another install has its
+// pyvenv.cfg home re-pointed at this one first (python-runtime.js did the same).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -136,10 +137,19 @@ pub fn venv_launch(venv_root: &Path, python_runtime_root: Option<&Path>) -> Laun
             mode: Some("venv".into()),
             problem: None,
         },
-        // shortcut: pyvenv.cfg relocation (python-runtime.js) is not ported, so a
-        // stale home is reported instead of being rewritten or falling back to
-        // launcher mode; port relocateVenvStatus when the venvs must run.
-        Some(_) => none("pyvenv.cfg home points at another Python; relocation is not ported".into()),
+        // The venv shipped from another machine: point it at this install.
+        Some(_) => {
+            if crate::services::python_runtime::relocate_venv(venv_root, "Computer Runtime", Some(&home)) {
+                Launch {
+                    python: Some(venv_python.clone()),
+                    env: json!({}),
+                    mode: Some("venv".into()),
+                    problem: None,
+                }
+            } else {
+                none("pyvenv.cfg home points at another Python and could not be updated".into())
+            }
+        }
         None => none("pyvenv.cfg has no home line".into()),
     }
 }

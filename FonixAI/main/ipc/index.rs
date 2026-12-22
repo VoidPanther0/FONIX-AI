@@ -19,7 +19,7 @@ pub fn dispatch(channel: &str, args: &[Value]) -> Option<Value> {
         .or_else(|| routine_handlers::handle(channel))
         .or_else(|| awareness_handlers::handle(channel))
         .or_else(|| computer_handlers::handle(channel))
-        .or_else(|| facelock_handlers::handle(channel))
+        .or_else(|| facelock_handlers::handle(channel, args))
         .or_else(|| neon_handlers::handle(channel, args))
         .or_else(|| tutorial_handlers::handle(channel))
         .or_else(|| visual_memory_handlers::handle(channel, args))

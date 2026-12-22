@@ -15,7 +15,8 @@ pub const FILE_NAME: &str = "face_lock.json";
 // ── Secure storage ─────────────────────────────────────────────────────────
 
 /// What key-store provides in the JS: an encrypted object file.
-pub trait FaceLockStore {
+/// `Send` so the manager can live behind one shared mutex.
+pub trait FaceLockStore: Send {
     fn encryption_available(&self) -> bool;
     fn read_object(&self, file_path: &Path) -> Option<Value>;
     fn write_object(&self, file_path: &Path, data: &Value) -> Result<(), String>;
@@ -43,7 +44,7 @@ pub struct FaceLockManager {
     file_path: PathBuf,
     store: Box<dyn FaceLockStore>,
     now: fn() -> f64,
-    listeners: Vec<(usize, Box<dyn FnMut(&Value)>)>,
+    listeners: Vec<(usize, Box<dyn FnMut(&Value) + Send>)>,
     next_listener: usize,
     ticket: Option<Value>,
     state: Option<Value>,
@@ -83,7 +84,7 @@ impl FaceLockManager {
 
     /// `listener({ type: 'locked' | 'unlocked' | 'changed', reason, status })`.
     /// Returns an id for `off_change` (JS returns an unsubscribe function).
-    pub fn on_change(&mut self, listener: Box<dyn FnMut(&Value)>) -> usize {
+    pub fn on_change(&mut self, listener: Box<dyn FnMut(&Value) + Send>) -> usize {
         let id = self.next_listener;
         self.next_listener += 1;
         self.listeners.push((id, listener));
