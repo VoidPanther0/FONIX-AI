@@ -140743,8 +140743,11 @@ const C_s$e = ({
       if (!x || !fe?.invoke) return;
       const o0 = () => {
         const C0 = em;
-        fe[C0(327)]("get-openrouter-token")
-          .then((Xt) => j(!!String(Xt || "")[C0(344)]()))
+        Promise.all([
+          fe[C0(327)]("get-openrouter-token"),
+          fe[C0(327)]("get-gemini-token"),
+        ])
+          .then(([Xt, _x]) => j(!!String(Xt || "")[C0(344)]() || !!String(_x || "")[C0(344)]()))
           [C0(399)](() => {});
       };
       return (window[ke(478)](ke(456), o0), () => window[ke(507)](ke(456), o0));
@@ -140775,8 +140778,8 @@ const C_s$e = ({
           fe[ke(327)](ke(453))[ke(316)]((o0) => {
             ie(!!o0);
           }),
-          fe[ke(327)](ke(561))
-            [ke(316)]((o0) => j(!!String(o0 || "")[ke(344)]()))
+          Promise.all([fe[ke(327)](ke(561)), fe[ke(327)]("get-gemini-token")])
+            [ke(316)](([o0, Xt]) => j(!!String(o0 || "")[ke(344)]() || !!String(Xt || "")[ke(344)]()))
             [ke(399)](() => j(!1))),
         K(Ya()),
         b(Wx()));
