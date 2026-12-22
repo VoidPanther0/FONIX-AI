@@ -368,10 +368,13 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
         "ptt:get-state" => ptt_lock().state(),
         "ptt:set-prefs" => {
             let patch = args.first().cloned().unwrap_or(json!({}));
-            ptt_lock().set_prefs(&patch)
+            let reply = ptt_lock().set_prefs(&patch);
+            let _ = window.emit("ptt:state", ptt_lock().state());
+            reply
         }
         "ptt:recording" => {
             ptt_lock().set_recording(args.first().and_then(Value::as_bool).unwrap_or(false));
+            let _ = window.emit("ptt:state", ptt_lock().state());
             json!({ "ok": true })
         }
 
@@ -694,6 +697,9 @@ fn hotkey_loop(app: AppHandle, code: &str, mods: &Value, stop: std::sync::mpsc::
                 "error": services::push_to_talk::ERROR_HOTKEY_TAKEN,
             }));
         }
+        let state = ptt.state();
+        drop(ptt);
+        let _ = app.emit("ptt:state", state);
     }
     if !registered {
         return;
