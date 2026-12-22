@@ -24,13 +24,18 @@ Tauri 2 window plus one IPC dispatcher: the renderer keeps calling
 
 ## Port status
 
-The file structure mirrors the desktop project completely. Modules whose JS
-depended on Electron, SQLite, HTTP, crypto or native addons report
-`unavailable` honestly instead of faking success; each file header states what
-is ported and what is not.
+The host is Tauri-only: `src-tauri/` builds `FonixAI/main.rs` as the single
+binary, and the renderer talks to `dispatch()`. Wired now: the core IPC set,
+push-to-talk (native hotkey plus gesture), wake word (Rust service and the
+Python listener in `resources/wake_word_bg.py`), the voice runtime and
+voice-beta manager, the subagent manager, and the `fonix://auth` deep-link
+callback that completes Google sign-in.
+
+Modules whose JS depended on Electron, SQLite, HTTP, crypto or native addons
+report `unavailable` honestly instead of faking success; each file header
+states what is ported and what is not.
 
 ## Known issues
 
-- `asset not found: index.html C:\Users\sachi\Desktop\FONIX-GEN1` - printed by the old Electron app, not the Rust host. The `fonix://` protocol is still registered to the Electron build (`HKCU\Software\Classes\fonix`), so auth deep links open it. The Rust host was run directly and does not produce this error.
-- Google sign-in: the Rust host builds the PKCE login URL (`auth-start-callback-server`) and opens the browser, but the `fonix://auth` callback is not received yet, so the ticket exchange cannot finish.
-- `dead_code` warnings are expected: every service module is compiled, but not all are dispatched from `main.rs` yet.
+- `asset not found: index.html C:\Users\sachi\Desktop\FONIX-GEN1` is printed by the old Electron app, not the Rust host. Each start of the Rust host re-registers `fonix://` (`HKCU\Software\Classes\fonix`) to its own executable, so auth deep links open it.
+- `dead_code` warnings are expected: every service module is compiled, but some are not dispatched from `main.rs` yet.
