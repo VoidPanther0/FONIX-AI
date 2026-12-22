@@ -1,0 +1,4 @@
+provider: generic
+url: https://fonix-ai-webside.sachin-sapkota-dev.workers.dev
+channel: latest
+updaterCacheDirName: Fonix-updater

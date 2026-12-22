@@ -1,0 +1,1 @@
+resources/voice-runtime/venv/Lib/site-packages/claude_agent_sdk/_bundled/claude.exe filter=lfs diff=lfs merge=lfs -text

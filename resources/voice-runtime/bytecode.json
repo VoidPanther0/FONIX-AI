@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "cacheTag": "cpython-311",
+  "invalidation": "unchecked-hash",
+  "python": "3.11.15",
+  "roots": [
+    "stonic-voice",
+    "voice-runtime/venv/Lib/site-packages",
+    "python-runtime/python/Lib"
+  ],
+  "compiled": 9716,
+  "failed": 0,
+  "builtAt": "2026-12-08T14:12:11.352Z"
+}
