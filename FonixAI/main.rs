@@ -486,6 +486,12 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
                 .unwrap_or(Value::Null)
         }
 
+        // ── voice beta (services/voice_beta_manager.rs; emits voice-beta:* events) ──
+        other if other.starts_with("voice-beta:") => {
+            app_main::ipc::voice_beta_handlers::handle(other, args, window.app_handle())
+                .unwrap_or(Value::Null)
+        }
+
         // ── remote control (services/remote_control.rs) ─────────────────────
         "remote-control-start" | "remote-control-stop" | "remote-control-status" => {
             services::remote_control::handle(channel).unwrap_or(Value::Null)

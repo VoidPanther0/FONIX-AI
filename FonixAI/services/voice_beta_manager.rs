@@ -567,7 +567,7 @@ pub fn engine_launch(
 // ── HTTP transport ─────────────────────────────────────────────────────
 
 /// The host's HTTP client (reqwest, tauri plugin, the app's pwa server…).
-pub trait Transport {
+pub trait Transport: Send {
     fn request(
         &mut self,
         method: &str,

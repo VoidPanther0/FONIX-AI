@@ -7,20 +7,19 @@ use serde_json::Value;
 use super::{
     app_handlers, awareness_handlers, computer_handlers, facelock_handlers, file_memory_handlers,
     memory_handlers, neon_handlers, onboarding_handlers, routine_handlers,
-    system_handlers, tutorial_handlers, visual_memory_handlers, voice_beta_handlers,
+    system_handlers, tutorial_handlers, visual_memory_handlers,
     weather_handlers, whatsapp_handlers, world_feed_handlers,
 };
 
 pub fn dispatch(channel: &str, args: &[Value]) -> Option<Value> {
     app_handlers::handle(channel, args)
         .or_else(|| system_handlers::handle(channel))
-        .or_else(|| memory_handlers::handle(channel))
+        .or_else(|| memory_handlers::handle(channel, args))
         .or_else(|| file_memory_handlers::handle(channel))
         .or_else(|| routine_handlers::handle(channel))
         .or_else(|| awareness_handlers::handle(channel))
         .or_else(|| computer_handlers::handle(channel))
         .or_else(|| facelock_handlers::handle(channel))
-        .or_else(|| voice_beta_handlers::handle(channel))
         .or_else(|| neon_handlers::handle(channel))
         .or_else(|| tutorial_handlers::handle(channel))
         .or_else(|| visual_memory_handlers::handle(channel))
