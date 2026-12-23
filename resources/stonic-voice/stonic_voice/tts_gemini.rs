@@ -89,6 +89,31 @@ impl GoogleErrorInfo for GoogleError {
     }
 }
 
+/// A spoken reply that could not be produced: `code` is the app-facing reason
+/// (cloud_signin, rate_limit, ...), `message` the detail for the log.
+#[derive(Debug, Clone)]
+pub struct SpeechUnavailable {
+    pub code: String,
+    pub message: String,
+}
+
+impl SpeechUnavailable {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for SpeechUnavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SpeechUnavailable {}
+
 impl GoogleErrorInfo for SpeechUnavailable {
     fn error_message(&self) -> String {
         self.message.clone()

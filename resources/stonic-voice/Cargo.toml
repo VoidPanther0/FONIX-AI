@@ -8,6 +8,12 @@ name = "fonix-voice-engine"
 version = "0.1.0"
 edition = "2024"
 
+# The package tree lives in stonic_voice/__init__.rs (one module per Python file),
+# so the binary server.rs can reuse it as a library.
+[lib]
+name = "stonic_voice"
+path = "stonic_voice/__init__.rs"
+
 [[bin]]
 name = "fonix-voice-engine"
 path = "server.rs"

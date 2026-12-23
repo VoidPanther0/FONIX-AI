@@ -3,7 +3,7 @@
 // Error codes, categories, and helpers that mirror the Python module exactly.
 
 use regex::Regex;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::LazyLock;
 
 /// Python ke jaise error codes (ke baad mein `provider_<code>` ban jata hai).
@@ -130,9 +130,8 @@ static TEXT_HINTS: LazyLock<Vec<(String, Vec<String>)>> = LazyLock::new(|| {
 
 /// Python ke jaise _CATEGORY_SUFFIX mapping.
 static CATEGORY_SUFFIX: LazyLock<std::collections::HashMap<&'static str, &'static str>> = LazyLock::new(|| {
-    use pipecat::services::llm_service::ErrorCategory; // placeholder
     let mut m = std::collections::HashMap::new();
-    // We'll define the mapping inline since we don't have pipecat imported
+    // Pipecat ke ErrorCategory naam se hamare suffix.
     m.insert("authentication", "key_invalid");
     m.insert("authorization", "key_invalid");
     m.insert("rate_limit", "rate_limit");

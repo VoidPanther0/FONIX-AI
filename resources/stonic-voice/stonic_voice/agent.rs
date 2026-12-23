@@ -59,7 +59,7 @@ pub struct SttConfig {
 pub struct AgentBrain {
     pub config: AgentConfig,
     pub state: AgentState,
-    pub running_jobs: LazyLock<Vec<String>>,
+    pub running_jobs: Vec<String>,
     pub cut_in: bool,
     pub talk_count: usize,
 }
@@ -77,7 +77,7 @@ impl AgentBrain {
         Self {
             config,
             state: AgentState::Idle,
-            running_jobs: LazyLock::new(|| Vec::new()),
+            running_jobs: Vec::new(),
             cut_in: false,
             talk_count: 0,
         }
@@ -88,11 +88,11 @@ impl AgentBrain {
     }
 
     pub fn add_job(&mut self, job_id: String) {
-        self.running_jobs.write().push(job_id);
+        self.running_jobs.push(job_id);
     }
 
     pub fn remove_job(&mut self, job_id: &str) {
-        self.running_jobs.write().retain(|j| j != job_id);
+        self.running_jobs.retain(|j| j != job_id);
     }
 
     pub fn talk(&mut self) {
@@ -125,3 +125,34 @@ pub static BRAIN: LazyLock<AgentBrain> = LazyLock::new(|| {
         },
     })
 });
+
+/// Claude Code ki auto memory hamare folder par: (env ka izafa, `settings` JSON).
+/// Folder na ho = auto memory band (soul.rs isi ko use karta hai).
+pub fn memory_options(memory_dir: &str) -> (std::collections::HashMap<String, String>, Option<String>) {
+    if memory_dir.is_empty() {
+        return (
+            std::collections::HashMap::from([("CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(), "1".to_string())]),
+            None,
+        );
+    }
+    (
+        std::collections::HashMap::from([("CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(), "0".to_string())]),
+        Some(serde_json::json!({ "autoMemoryDirectory": memory_dir }).to_string()),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::memory_options;
+
+    #[test]
+    fn memory_options_toggle_auto_memory() {
+        let (env, settings) = memory_options("");
+        assert_eq!(env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1");
+        assert!(settings.is_none());
+
+        let (env, settings) = memory_options(r"C:\Memory");
+        assert_eq!(env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "0");
+        assert!(settings.unwrap().contains("autoMemoryDirectory"));
+    }
+}
