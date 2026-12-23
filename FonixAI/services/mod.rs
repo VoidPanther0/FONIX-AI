@@ -3,18 +3,22 @@
 // trees are wired through #[path] like main/mod.rs.
 
 pub mod account_profile;
+pub mod agent_cursor;
 pub mod awareness_focus_watch;
 pub mod awareness_manager;
 pub mod awareness_timeline;
 pub mod character_report;
 pub mod chat_store;
 pub mod cloud_config;
+pub mod computer_brain;
 pub mod computer_manager;
+pub mod computer_ocr;
 pub mod computer_overlay;
 pub mod computer_runtime;
 pub mod desktop_manager;
 pub mod desktop_presence;
 pub mod desktop_presence_native;
+pub mod esc_guard;
 pub mod facelock_core;
 pub mod facelock_manager;
 #[path = "file-memory/mod.rs"]
@@ -36,6 +40,7 @@ pub mod media_finder;
 pub mod memory;
 pub mod neon;
 pub mod onboarding_answers;
+pub mod overlay_window;
 pub mod platform_utils;
 pub mod push_to_talk;
 pub mod push_to_talk_gesture;

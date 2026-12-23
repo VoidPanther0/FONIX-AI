@@ -14,6 +14,52 @@ use crate::services::voice_runtime::{self, RuntimePaths};
 
 static MANAGER: OnceLock<Mutex<VoiceBetaManager>> = OnceLock::new();
 static TICKER: Once = Once::new();
+static LISTEN_MODE: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static COMPUTER_EVENTS: OnceLock<Mutex<Vec<Value>>> = OnceLock::new();
+
+fn listen_mode() -> &'static Mutex<Option<String>> {
+    LISTEN_MODE.get_or_init(|| Mutex::new(None))
+}
+
+/// Push-to-talk mode from the renderer (`conversation` or `ptt`). Kept even
+/// before the manager starts, so the first engine launch already knows it.
+pub fn apply_listen_mode(mode: Option<String>) {
+    *listen_mode().lock().unwrap_or_else(|e| e.into_inner()) = mode.clone();
+    let Some(manager) = MANAGER.get() else { return };
+    let mut manager = manager.lock().unwrap_or_else(|e| e.into_inner());
+    manager.set_listen_mode(mode);
+}
+
+/// Computer-agent events for Beta's hands (one mouse). Queued and applied in
+/// the voice ticker so the computer supervisor never waits on the engine.
+pub fn queue_computer_event(event: &Value) {
+    if MANAGER.get().is_none() {
+        return;
+    }
+    let queue = COMPUTER_EVENTS.get_or_init(|| Mutex::new(Vec::new()));
+    let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
+    if queue.len() >= 100 {
+        queue.remove(0);
+    }
+    queue.push(event.clone());
+}
+
+/// A routine "say": Fonix speaks first. Does not start the engine.
+pub fn cue_text(text: &str) -> Value {
+    let Some(manager) = MANAGER.get() else {
+        return json!({ "ok": false, "code": "not_ready", "delivered": false });
+    };
+    let mut manager = manager.lock().unwrap_or_else(|e| e.into_inner());
+    manager.cue(text)
+}
+
+/// App quit: stop the engine and its process tree.
+pub fn shutdown() {
+    if let Some(manager) = MANAGER.get() {
+        let mut manager = manager.lock().unwrap_or_else(|e| e.into_inner());
+        manager.shutdown();
+    }
+}
 
 fn token(name: &str) -> Option<String> {
     crate::kv_read(name)
@@ -23,10 +69,29 @@ fn token(name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// Copy the saved provider keys into the manager (again on every start, so a
+/// key changed in Settings applies without a restart).
+fn refresh_app_keys(manager: &mut VoiceBetaManager) {
+    manager.set_app_keys(
+        token("gemini-token"),
+        token("openrouter-token"),
+        token("grok-token"),
+        token("groq-token"),
+        token("nvidia-token"),
+    );
+}
+
 /// The bundled voice runtime, resolved like the wake-word host does.
 fn runtime() -> VoiceRuntime {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap_or(Path::new("."));
-    let paths = RuntimePaths { resources_dir: None, repo_root, python_runtime_root: None, packaged: false };
+    let resources = crate::app_main::shared::paths::resources_dir();
+    let python_runtime = resources.join("python-runtime");
+    let paths = RuntimePaths {
+        resources_dir: Some(&resources),
+        repo_root,
+        python_runtime_root: Some(&python_runtime),
+        packaged: crate::app_main::shared::paths::is_packaged(),
+    };
     let described = voice_runtime::describe_runtime(&paths);
     let text = |name: &str| described.get(name).and_then(Value::as_str).map(str::to_string);
     let mut runtime = VoiceRuntime::new();
@@ -39,6 +104,12 @@ fn runtime() -> VoiceRuntime {
         runtime.env = env.iter().filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_string()))).collect();
     }
     runtime
+}
+
+/// Startup diagnostic: is the bundled voice runtime usable?
+pub fn status() -> Value {
+    let runtime = runtime();
+    runtime.describe_runtime()
 }
 
 /// curl.exe does the request: no HTTP client dependency, same as `subagent_handlers`.
@@ -57,11 +128,22 @@ impl Transport for CurlTransport {
         for (key, value) in headers {
             cmd.arg("-H").arg(format!("{key}: {value}"));
         }
-        if let Some(body) = body {
-            cmd.arg("--data-binary").arg(body);
+        if body.is_some() {
+            // Windows caps a command line at 32767 chars and the engine accepts
+            // prompts far bigger, so the JSON body goes through stdin.
+            cmd.arg("--data-binary").arg("@-");
+            cmd.stdin(std::process::Stdio::piped());
         }
         cmd.arg(url);
-        let out = cmd.output().map_err(|e| format!("curl: {e}"))?;
+        cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| format!("curl: {e}"))?;
+        if let Some(body) = body {
+            use std::io::Write;
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(body.as_bytes()).map_err(|e| format!("curl: {e}"))?;
+            }
+        }
+        let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         let Some((body_text, status)) = text.rsplit_once("\n__STATUS__") else {
             return Err(format!("curl: {}", String::from_utf8_lossy(&out.stderr).trim()));
@@ -84,13 +166,8 @@ fn manager(app: &AppHandle) -> &'static Mutex<VoiceBetaManager> {
     let manager = MANAGER.get_or_init(|| {
         let mut manager = VoiceBetaManager::new(&crate::data_dir());
         manager.set_runtime(runtime());
-        manager.set_app_keys(
-            token("gemini-token"),
-            token("openrouter-token"),
-            token("grok-token"),
-            token("groq-token"),
-            token("nvidia-token"),
-        );
+        manager.set_listen_mode(listen_mode().lock().unwrap_or_else(|e| e.into_inner()).clone());
+        refresh_app_keys(&mut manager);
         manager.set_transport(Some(Box::new(CurlTransport)));
         Mutex::new(manager)
     });
@@ -102,6 +179,13 @@ fn manager(app: &AppHandle) -> &'static Mutex<VoiceBetaManager> {
             let Some(manager) = MANAGER.get() else { continue };
             let events = {
                 let mut manager = manager.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(queue) = COMPUTER_EVENTS.get() {
+                    let queued: Vec<Value> =
+                        std::mem::take(&mut *queue.lock().unwrap_or_else(|e| e.into_inner()));
+                    for event in &queued {
+                        manager.on_computer_event(event);
+                    }
+                }
                 manager.tick(0);
                 let _ = manager.drain_runs();
                 manager.drain_events()
@@ -112,6 +196,21 @@ fn manager(app: &AppHandle) -> &'static Mutex<VoiceBetaManager> {
     manager
 }
 
+fn apply_cloud(manager: &mut VoiceBetaManager, session: Value) {
+    let signed_in = session.get("signedIn").and_then(Value::as_bool).unwrap_or(false);
+    let active = session.get("active").and_then(Value::as_bool).unwrap_or(false);
+    manager.set_cloud_state(json!({ "signedIn": signed_in, "active": active }));
+    manager.set_cloud_access(if signed_in {
+        json!({
+            "ok": true,
+            "gateway": session.get("gateway").cloned().unwrap_or(json!("")),
+            "token": session.get("token").cloned().unwrap_or(json!("")),
+        })
+    } else {
+        json!({ "ok": false, "code": "cloud_signin" })
+    });
+}
+
 pub fn handle(channel: &str, args: &[Value], app: &AppHandle) -> Option<Value> {
     if !channel.starts_with("voice-beta:") {
         return None;
@@ -120,7 +219,26 @@ pub fn handle(channel: &str, args: &[Value], app: &AppHandle) -> Option<Value> {
         return Some(voice_reminders::read_reminders());
     }
     let manager = manager(app);
+    // Read the cloud state before the lock: a token refresh (or the entitlement
+    // check on start) can hit the network.
+    let cloud = match channel {
+        "voice-beta:start" => Some(super::app_handlers::cloud_session(true)),
+        "voice-beta:get-config" => Some(super::app_handlers::cloud_session(false)),
+        _ => None,
+    };
     let mut manager = manager.lock().unwrap_or_else(|e| e.into_inner());
+    // The only memory folder the engine may read is the one FileMemoryService runs.
+    if let Some(folder) = super::file_memory_handlers::current_folder() {
+        manager.set_file_memory_folder(Some(folder));
+    }
+    if let Some(session) = cloud {
+        apply_cloud(&mut manager, session);
+    }
+    manager.set_allowed(super::app_handlers::access_allowed());
+    if channel == "voice-beta:start" {
+        refresh_app_keys(&mut manager);
+        manager.set_skills(Some(crate::services::skills::for_engine()));
+    }
     // needsAccess channels from the Electron handler; the rest stay open so a
     // conversation can always be stopped or forgotten.
     let needs_access = matches!(

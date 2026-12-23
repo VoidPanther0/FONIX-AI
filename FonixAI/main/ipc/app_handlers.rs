@@ -40,6 +40,8 @@ struct PendingLogin {
 static PENDING_LOGIN: Mutex<Option<PendingLogin>> = Mutex::new(None);
 static REFRESH_LOCK: Mutex<()> = Mutex::new(());
 static LAST_APPROVED: AtomicBool = AtomicBool::new(false);
+/// True once the server gave a real entitlement answer in this run.
+static ACCESS_CHECKED: AtomicBool = AtomicBool::new(false);
 
 struct KeyStoreStore;
 
@@ -951,6 +953,7 @@ fn access_envelope() -> Value {
 
     let approved = ent.get("approved").and_then(Value::as_bool) == Some(true);
     LAST_APPROVED.store(approved, Ordering::Relaxed);
+    ACCESS_CHECKED.store(true, Ordering::Relaxed);
     let plan = ent
         .get("plan")
         .and_then(Value::as_str)
@@ -1002,6 +1005,35 @@ fn access_envelope() -> Value {
         "plans": plans,
         "device": device,
     })
+}
+
+/// Cloud state and gateway access for the voice engine (voice_beta_manager):
+/// the login token plus the entitlement answer, never a provider key.
+/// `fresh` asks the server now (start); otherwise the last answer is reused.
+pub fn cloud_session(fresh: bool) -> Value {
+    let gateway = crate::services::local_api::get_api_base();
+    let Some(current) = ensure_fresh_session() else {
+        return json!({ "signedIn": false, "active": false, "gateway": gateway, "token": "" });
+    };
+    let token = current.get("access_token").and_then(Value::as_str).unwrap_or("");
+    let signed_in = !token.is_empty();
+    let active = signed_in
+        && if fresh {
+            access_envelope()
+                .get("cloud")
+                .and_then(|cloud| cloud.get("active"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        } else {
+            LAST_APPROVED.load(Ordering::Relaxed)
+        };
+    json!({ "signedIn": signed_in, "active": active, "gateway": gateway, "token": token })
+}
+
+/// False only when the last real entitlement answer said "not approved";
+/// before any answer this run the app stays usable, as before.
+pub fn access_allowed() -> bool {
+    !ACCESS_CHECKED.load(Ordering::Relaxed) || LAST_APPROVED.load(Ordering::Relaxed)
 }
 
 fn auth_get_stored() -> Value {

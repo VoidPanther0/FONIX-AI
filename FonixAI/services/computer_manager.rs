@@ -97,12 +97,22 @@ pub fn kill_process_tree(pid: u32) {
     }
 }
 
-/// Restore the user's cursors after a hard kill; the sidecar does it itself on
-/// a clean exit. The JS helper switches Windows cursor schemes back.
-// shortcut: the cursor-scheme backstop is not ported, upgrade with the Win32
-// SetSystemCursor port.
+/// Restore the user's cursor scheme after a task or a hard kill; the sidecar
+/// does it itself on a clean exit too. Best effort: never panics.
 pub fn restore_system_cursors() -> bool {
-    false
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn SystemParametersInfoW(action: u32, param: u32, data: *mut std::ffi::c_void, win_ini: u32) -> i32;
+        }
+        const SPI_SETCURSORS: u32 = 0x0057;
+        unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, std::ptr::null_mut(), 0) != 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 // ── Runtime ─────────────────────────────────────────────────────────────
@@ -410,6 +420,22 @@ impl ComputerManager {
         url && key
     }
 
+    /// The native brain's settings, from the same resolved config the sidecar
+    /// gets. `None` when there is no gateway URL or no model name.
+    pub fn brain_config(&self) -> Option<crate::services::computer_brain::BrainConfig> {
+        let config = self.resolved_config();
+        let api_url = config.get("apiUrl").and_then(Value::as_str)?.trim().to_string();
+        if api_url.is_empty() {
+            return None;
+        }
+        let api_key = config.get("apiKey").and_then(Value::as_str).unwrap_or("").to_string();
+        let model = ["plannerModel", "groundingModel"]
+            .iter()
+            .find_map(|name| config.get(*name).and_then(Value::as_str).filter(|model| !model.is_empty()))?
+            .to_string();
+        Some(crate::services::computer_brain::BrainConfig { api_url, api_key, model })
+    }
+
     fn agent_state(&self) -> &'static str {
         if self.state == "ready" && self.child.is_some() {
             return "ready";
@@ -662,6 +688,13 @@ impl ComputerManager {
             command.current_dir(dir);
         }
         command.env("PYTHONIOENCODING", "utf-8").env("PYTHONUNBUFFERED", "1");
+        // Keep the sidecar's __pycache__ out of resources/: the venv and the
+        // stonic-computer scripts are shipped files, not a build folder.
+        let pycache = std::env::var_os("LOCALAPPDATA")
+            .or_else(|| std::env::var_os("APPDATA"))
+            .map(|base| PathBuf::from(base).join("Fonix_Gen1").join("pycache-computer"))
+            .unwrap_or_else(|| std::env::temp_dir().join("fonix-pycache-computer"));
+        command.env("PYTHONPYCACHEPREFIX", pycache);
         for (key, value) in &self.runtime.launch_env {
             command.env(key, value);
         }
@@ -919,6 +952,8 @@ impl ComputerManager {
         if self.child.is_none() && self.restart_at.is_none() && !self.shutting_down {
             self.start_later("after task");
         }
+        super::agent_cursor::restore_cursor();
+        restore_system_cursors();
     }
 
     fn finish_not_started(&mut self, task_id: &str, outcome: Value) {
@@ -998,6 +1033,8 @@ impl ComputerManager {
         if self.current.is_none() {
             self.broadcast(&json!({ "event": "process_exit", "reason": reason }));
         }
+        super::agent_cursor::restore_cursor();
+        restore_system_cursors();
     }
 
     // ── Dispatch, start guard, one retry ───────────────────────────────
@@ -1018,6 +1055,9 @@ impl ComputerManager {
             self.kill_child("not delivered");
             return;
         }
+        // The sidecar begins this task now: swap in the agent cursor (guarded
+        // inside agent_cursor, so repeats are no-ops).
+        super::agent_cursor::set_agent_cursor();
         self.arm_start_timer_from_current();
     }
 
@@ -1211,5 +1251,7 @@ impl ComputerManager {
             self.send(&json!({ "cmd": "shutdown" }));
             self.kill_child("app quit");
         }
+        super::agent_cursor::restore_cursor();
+        restore_system_cursors();
     }
 }

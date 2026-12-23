@@ -1268,6 +1268,9 @@ class AgentBrain:
             self._user_lines += 1
             self._first_line_at = self._first_line_at or time.time()
         query = text
+        # Live local clock on every user turn: the prompt's opening time goes
+        # stale within minutes and the model then states the wrong time.
+        query = f"{query}\n\n[Current local time on this PC: {time.strftime('%A, %d %B %Y, %I:%M %p')}]"
         if self._unheard:
             # Model ki yaad mein wo line "kahi ja chuki" hai; user ne suni nahi.
             query = f"{query}\n\n[They were speaking over you, so they did not hear your last line.]"

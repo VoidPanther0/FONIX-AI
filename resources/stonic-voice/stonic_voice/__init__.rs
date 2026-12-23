@@ -1,0 +1,59 @@
+//! Rust port of `stonic_voice/__init__.py`.
+//! Same module layout as the Python package; each `.py` has a sibling `.rs`.
+
+pub const VERSION: &str = "0.1.0";
+
+#[path = "agent.rs"]
+pub mod agent;
+#[path = "agent_service.rs"]
+pub mod agent_service;
+#[path = "aim.rs"]
+pub mod aim;
+#[path = "bridge.rs"]
+pub mod bridge;
+#[path = "clip_ears.rs"]
+pub mod clip_ears;
+#[path = "cloud.rs"]
+pub mod cloud;
+#[path = "config.rs"]
+pub mod config;
+#[path = "desktop.rs"]
+pub mod desktop;
+#[path = "ears.rs"]
+pub mod ears;
+#[path = "errors.rs"]
+pub mod errors;
+#[path = "floor.rs"]
+pub mod floor;
+#[path = "gemini_relay.rs"]
+pub mod gemini_relay;
+#[path = "hands.rs"]
+pub mod hands;
+#[path = "host.rs"]
+pub mod host;
+#[path = "life.rs"]
+pub mod life;
+#[path = "loudness_guard.rs"]
+pub mod loudness_guard;
+#[path = "pipeline.rs"]
+pub mod pipeline;
+#[path = "providers.rs"]
+pub mod providers;
+#[path = "safety.rs"]
+pub mod safety;
+#[path = "schedules.rs"]
+pub mod schedules;
+#[path = "screen.rs"]
+pub mod screen;
+#[path = "soul.rs"]
+pub mod soul;
+#[path = "tts_gemini.rs"]
+pub mod tts_gemini;
+#[path = "turns.rs"]
+pub mod turns;
+#[path = "visual.rs"]
+pub mod visual;
+#[path = "work.rs"]
+pub mod work;
+#[path = "world.rs"]
+pub mod world;

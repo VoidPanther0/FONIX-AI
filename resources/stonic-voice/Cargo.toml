@@ -1,0 +1,46 @@
+# Rust port of the Fonix Voice engine (resources/stonic-voice).
+# Standalone crate: nested inside the Tauri workspace, so it declares its own
+# empty [workspace] to avoid being treated as an undeclared workspace member.
+[workspace]
+
+[package]
+name = "fonix-voice-engine"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "fonix-voice-engine"
+path = "server.rs"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+env_logger = "0.11"
+futures = "0.3"
+hex = "0.4"
+hmac = "0.12"
+http = "1"
+libc = "0.2"
+log = "0.4"
+once_cell = "1"
+parking_lot = "0.12"
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+toml = "0.8"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_Diagnostics_Debug"] }

@@ -99,6 +99,15 @@ fn service() -> &'static Mutex<FileMemoryService> {
     SERVICE.get_or_init(|| Mutex::new(create_file_memory()))
 }
 
+/// The folder the memory service runs on, once it has started. `None` before
+/// the first memory call (or when no account folder is open).
+pub fn current_folder() -> Option<PathBuf> {
+    let service = SERVICE.get()?;
+    let mut service = service.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let folder = service.folder();
+    (!folder.is_empty()).then(|| PathBuf::from(folder))
+}
+
 pub fn handle(channel: &str, args: &[Value]) -> Option<Value> {
     if !channel.starts_with("file-memory:") {
         return None;

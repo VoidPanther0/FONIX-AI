@@ -2,3 +2,5 @@
 /src-tauri/target
 /src-tauri/gen
 /gen
+__pycache__/
+*.pyc

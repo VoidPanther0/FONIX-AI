@@ -1000,7 +1000,7 @@ def pc_facts(settings: Settings) -> str:
     folders = {name: _known_folder(folder_id, os.path.join(home, name)) for name, folder_id in _KNOWN_FOLDERS.items()}
     account = os.environ.get("USERNAME") or os.path.basename(home)
     lines = [
-        f"- When this conversation opened it was {time.strftime('%A, %d %B %Y, %I:%M %p')} on this PC (run a command when you need the exact time).",
+        f"- When this conversation opened it was {time.strftime('%A, %d %B %Y, %I:%M %p')} on this PC. The exact current time is appended to each of their messages; always use that, never guess from this line.",
         f'- Windows account "{account}"; home folder {home} — this is your working folder, so relative paths start there.',
         "- " + "; ".join(f"{name}: {path}" for name, path in folders.items()) + ".",
         f"- Computer name {os.environ.get('COMPUTERNAME', 'unknown')}; commands run in Windows PowerShell.",

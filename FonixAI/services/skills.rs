@@ -288,3 +288,73 @@ pub fn set_enabled(name: &str, enabled: bool) -> Result<(), String> {
     let text = json!({ "enabled": enabled }).to_string();
     fs::write(skill.folder_path.join(STATE_FILE), text).map_err(|e| e.to_string())
 }
+
+/// The Claude Code plugin the voice engine loads: a manifest plus `skills/`
+/// pointing at the user's skills folder (electron/services/skills/library.js
+/// built the same). `names` are the enabled skills the engine may open.
+pub fn for_engine() -> Value {
+    let dir = skills_dir();
+    let _ = fs::create_dir_all(&dir);
+    let plugin = crate::data_dir().join("skills-plugin");
+    let manifest_dir = plugin.join(".claude-plugin");
+    let _ = fs::create_dir_all(&manifest_dir);
+    let manifest = manifest_dir.join("plugin.json");
+    let text = json!({ "name": PLUGIN_NAME }).to_string();
+    if fs::read_to_string(&manifest).ok().as_deref() != Some(text.as_str()) {
+        let _ = fs::write(&manifest, &text);
+    }
+    // One junction instead of copies: a skill saved in the card is on disk for
+    // the engine at the next conversation without another move.
+    let link = plugin.join("skills");
+    if fs::canonicalize(&link).ok() != fs::canonicalize(&dir).ok() {
+        if fs::symlink_metadata(&link).is_ok() {
+            let _ = fs::remove_dir(&link);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(&dir)
+                .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+                .status();
+        }
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::symlink(&dir, &link);
+    }
+    let skills = list();
+    let names: Vec<String> = skills.iter().filter(|skill| skill.usable).map(|skill| skill.name.clone()).collect();
+    json!({
+        "plugin": plugin.to_string_lossy(),
+        "names": names,
+        "version": engine_version(&skills, &names),
+        "dir": dir.to_string_lossy(),
+    })
+}
+
+/// A short fingerprint of what the engine will see; a new value means a fresh
+/// Claude Code session for Classic work (work.py compares it).
+fn engine_version(skills: &[Skill], names: &[String]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |text: &str| {
+        for byte in text.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100_0000_01b3);
+        }
+    };
+    eat(&names.join(","));
+    for skill in skills.iter().filter(|skill| names.contains(&skill.name)) {
+        eat(&skill.name);
+        if let Ok(meta) = fs::metadata(skill.folder_path.join(SKILL_FILE)) {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            eat(&format!("{}:{mtime}", meta.len()));
+        }
+    }
+    format!("{hash:016x}")
+}

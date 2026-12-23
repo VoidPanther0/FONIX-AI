@@ -81,7 +81,17 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
-/// `toLocaleDateString('en-US', { weekday, year, month, day })`.
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// `toLocaleDateString('en-US', { weekday, year, month, day })` in local time.
 pub fn today_at(now_ms: i64) -> String {
     const WEEKDAYS: [&str; 7] = [
         "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
@@ -90,8 +100,8 @@ pub fn today_at(now_ms: i64) -> String {
         "January", "February", "March", "April", "May", "June", "July", "August", "September",
         "October", "November", "December",
     ];
-    let days = now_ms.div_euclid(86_400_000);
-    let (year, month, day) = civil_from_days(days);
+    let (year, month, day, _, _) = crate::services::awareness_manager::local_parts(now_ms);
+    let days = days_from_civil(year as i64, month as i64, day as i64);
     let weekday = (days + 4).rem_euclid(7) as usize;
     format!(
         "{}, {} {}, {}",

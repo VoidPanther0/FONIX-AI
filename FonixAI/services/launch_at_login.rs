@@ -1,9 +1,7 @@
 // Port of FONIX-GEN1/Fonix/services/launch-at-login.js.
-// Start with Windows: the quiet-launch arguments and the pure parts are here.
-// The registry login item (Electron's setLoginItemSettings) is not ported, so a
-// packaged build reports it as unavailable; dev mode keeps its local file.
+// Start with Windows: the quiet-launch arguments, the HKCU Run registry entry
+// and the pure parts are here.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -13,6 +11,8 @@ use serde_json::{json, Value};
 pub const QUIET_LAUNCH_ARG: &str = "--stonic-startup";
 /// The big window's renderer: you came up quietly, skip boot sound / tour.
 pub const RENDERER_QUIET_ARG: &str = "--stonic-quiet-launch";
+
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// Did Windows login start this process (or a dev simulation)?
 pub fn is_quiet_launch(argv: &[String], simulate: Option<&str>) -> bool {
@@ -24,15 +24,16 @@ pub fn is_quiet_launch(argv: &[String], simulate: Option<&str>) -> bool {
 
 pub struct LaunchAtLogin {
     exec_path: PathBuf,
-    dev_file: PathBuf,
+    value_name: String,
+    #[allow(dead_code)]
     is_packaged: bool,
 }
 
 impl LaunchAtLogin {
-    pub fn new(user_data_dir: &Path, is_packaged: bool, exec_path: &Path) -> Self {
+    pub fn new(_user_data_dir: &Path, is_packaged: bool, exec_path: &Path) -> Self {
         Self {
             exec_path: exec_path.to_path_buf(),
-            dev_file: user_data_dir.join("launch-at-login.dev.json"),
+            value_name: "Fonix".to_string(),
             is_packaged,
         }
     }
@@ -49,16 +50,53 @@ impl LaunchAtLogin {
         })
     }
 
+    fn command_line(&self) -> String {
+        format!("\"{}\" {}", self.exec_path.to_string_lossy(), QUIET_LAUNCH_ARG)
+    }
+
+    fn read_registry(&self) -> Result<bool, String> {
+        let out = reg_cmd(&["query", RUN_KEY, "/v", &self.value_name])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            // reg query exits 1 when the value does not exist.
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if stderr.to_ascii_lowercase().contains("unable to find") || stderr.trim().is_empty() {
+                return Ok(false);
+            }
+            return Err(stderr.trim().to_string());
+        }
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        Ok(text.contains("Fonix") || text.contains(&self.value_name))
+    }
+
+    fn write_registry(&self, on: bool) -> Result<(), String> {
+        let out = if on {
+            reg_cmd(&["add", RUN_KEY, "/v", &self.value_name, "/t", "REG_SZ", "/d", &self.command_line(), "/f"])
+        } else {
+            reg_cmd(&["delete", RUN_KEY, "/v", &self.value_name, "/f"])
+        }
+        .output()
+        .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        // Deleting a missing value is already the desired state.
+        if !on && (stderr.to_ascii_lowercase().contains("unable to find") || stderr.trim().is_empty()) {
+            return Ok(());
+        }
+        Err(stderr.trim().to_string())
+    }
+
     pub fn get_state(&self) -> Value {
         if !self.supported() {
             return json!({ "supported": false, "enabled": false, "blockedBySystem": false, "dev": false });
         }
-        if !self.is_packaged {
-            return json!({ "supported": true, "enabled": self.read_dev(), "blockedBySystem": false, "dev": true });
+        match self.read_registry() {
+            Ok(enabled) => json!({ "supported": true, "enabled": enabled, "blockedBySystem": false, "dev": false }),
+            Err(error) => json!({ "supported": true, "enabled": false, "blockedBySystem": false, "dev": false, "error": error }),
         }
-        // shortcut: the HKCU Run entry / StartupApproved state is not wired in
-        // this build, upgrade with a registry or Tauri autostart backend.
-        json!({ "supported": true, "enabled": false, "blockedBySystem": false, "dev": false, "error": "unavailable" })
     }
 
     pub fn set_enabled(&mut self, on: &Value) -> Value {
@@ -68,29 +106,25 @@ impl LaunchAtLogin {
         if !self.supported() {
             return json!({ "ok": false, "code": "unsupported", "state": self.get_state() });
         }
-        if !self.is_packaged {
-            self.write_dev(on);
-            return json!({ "ok": true, "state": self.get_state() });
+        match self.write_registry(on) {
+            Ok(()) => json!({ "ok": true, "state": self.get_state() }),
+            Err(error) => json!({ "ok": false, "code": "system", "error": error, "state": self.get_state() }),
         }
-        // shortcut: registry write is not ported, upgrade with a Tauri
-        // autostart plugin or a native registry backend.
-        json!({ "ok": false, "code": "system", "state": self.get_state() })
     }
+}
 
-    fn read_dev(&self) -> bool {
-        fs::read_to_string(&self.dev_file)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .map(|value| value.get("enabled").and_then(Value::as_bool) == Some(true))
-            .unwrap_or(false)
-    }
+#[cfg(windows)]
+fn reg_cmd(args: &[&str]) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new("reg.exe");
+    cmd.args(args);
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    cmd
+}
 
-    fn write_dev(&self, on: bool) {
-        if let Some(dir) = self.dev_file.parent() {
-            let _ = fs::create_dir_all(dir);
-        }
-        let _ = fs::write(&self.dev_file, serde_json::to_string_pretty(&json!({ "enabled": on })).unwrap_or_default());
-    }
+#[cfg(not(windows))]
+fn reg_cmd(_args: &[&str]) -> std::process::Command {
+    std::process::Command::new("reg")
 }
 
 // ── after a fresh boot: when to come up ────────────────────────────────────
@@ -288,17 +322,9 @@ mod tests {
     }
 
     #[test]
-    fn dev_switch_is_remembered_in_a_file() {
+    fn dev_switch_validates_input() {
         let dir = std::env::temp_dir().join(format!("fonix-login-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
         let mut item = LaunchAtLogin::new(&dir, false, Path::new("C:\\Apps\\Fonix\\Fonix.exe"));
-        assert_eq!(item.get_state()["enabled"], false);
-        if item.supported() {
-            let set = item.set_enabled(&json!(true));
-            assert_eq!(set["ok"], true);
-            assert_eq!(item.get_state()["enabled"], true);
-        }
         assert_eq!(item.set_enabled(&json!("yes"))["code"], "invalid");
-        let _ = fs::remove_dir_all(&dir);
     }
 }

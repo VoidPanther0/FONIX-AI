@@ -2232,12 +2232,18 @@ impl VoiceBetaManager {
     fn world_search(&mut self, run: &str, id: &str, raw_query: &str, n: i64) {
         let query = raw_query.split_whitespace().collect::<Vec<_>>().join(" ");
         self.send_world(json!({ "run": run, "kind": "step", "tool": "search", "detail": query.chars().take(120).collect::<String>(), "n": n }));
-        // shortcut: web-search.js is not ported, upgrade when the host injects it.
-        self.send_world(json!({ "run": run, "kind": "searched", "ok": false, "code": "search_unavailable", "n": n }));
+        let result = self.search(&query);
+        let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        let code = result.get("code").cloned().unwrap_or(Value::Null);
+        self.send_world(json!({ "run": run, "kind": "searched", "ok": ok, "code": code, "n": n }));
+        let text = if ok {
+            result.get("text").and_then(Value::as_str).unwrap_or("").to_string()
+        } else {
+            crate::services::web_search::failure_text(&result)
+        };
         let body = json!({
-            "run": run, "id": id, "ok": false,
-            "text": "The web search is not available right now (search_unavailable). Carry on with what you already found.",
-            "sources": [],
+            "run": run, "id": id, "ok": ok, "text": text,
+            "sources": result.get("sources").cloned().unwrap_or_else(|| json!([])),
         });
         let _ = self.request("POST", "/world/search-result", Some(&body));
     }
@@ -2713,13 +2719,39 @@ impl VoiceBetaManager {
     }
 
     /// The brain's web_search tool.
-    // shortcut: web-search.js (and an HTTP client) is not ported, upgrade when
-    // the host injects a search implementation.
     pub fn web_search(&mut self, query: &str) -> Value {
-        if query.trim().is_empty() {
+        let query = query.trim();
+        if query.is_empty() {
             return json!({ "ok": false, "text": "query parameter is required and must be a non-empty string." });
         }
-        json!({ "ok": false, "text": "Web search is not available in this build." })
+        let result = self.search(query);
+        if result.get("ok").and_then(Value::as_bool) == Some(true) {
+            return json!({
+                "ok": true,
+                "text": result.get("text").cloned().unwrap_or_else(|| json!("")),
+                "sources": result.get("sources").cloned().unwrap_or_else(|| json!([])),
+            });
+        }
+        json!({ "ok": false, "text": crate::services::web_search::failure_text(&result) })
+    }
+
+    /// One web search through the host's search service (curl).
+    // shortcut: runs inline under the manager lock; the engine is waiting for
+    // the answer, so other manager work queues behind it for a few seconds.
+    fn search(&self, query: &str) -> Value {
+        let config = self.read_config();
+        let keys = json!({
+            "gemini": self.brain_key(&config, "gemini"),
+            "anthropic": self.brain_key(&config, "anthropic"),
+            "openrouter": self.brain_key(&config, "openrouter"),
+        });
+        crate::services::web_search::search_with_own_keys(
+            &keys,
+            query,
+            &crate::services::web_search::CurlPoster,
+            now_ms() as f64,
+            &|_line| {},
+        )
     }
 
     /// The conversation ended (engine stays warm).
@@ -2920,5 +2952,69 @@ impl VoiceBetaManager {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn start_timing_keeps_only_sane_numbers() {
+        let timing = start_timing(json!(1000), 12.4, Some(3.6), 4000);
+        assert_eq!(timing["engine_wait_ms"], json!(12));
+        assert_eq!(timing["gateway_ms"], json!(4));
+        assert_eq!(timing["since_click_ms"], json!(3000));
+
+        let timing = start_timing(json!(1000), -5.0, Some(f64::NAN), 4000);
+        assert_eq!(timing["engine_wait_ms"], json!(0));
+        assert!(timing.get("gateway_ms").is_none());
+
+        // Older than ten minutes or an unreadable stamp: no since_click_ms.
+        let stale = start_timing(json!(0), 0.0, None, 10 * 60 * 1000 + 1);
+        assert!(stale.get("since_click_ms").is_none());
+        let unknown = start_timing(Value::Null, 0.0, None, 4000);
+        assert!(unknown.get("since_click_ms").is_none());
+    }
+
+    #[test]
+    fn engine_launch_shipped_bytecode_runs_without_pycache() {
+        let mut runtime = VoiceRuntime::new();
+        runtime.server = Some(PathBuf::from(r"C:\voice\server.py"));
+        runtime.bytecode = true;
+        let launch = engine_launch(&runtime, Path::new(r"C:\data"), &BTreeMap::new(), "tok", 42, Path::new(r"C:\data\log"), 1000);
+        assert_eq!(launch["args"], json!(["-B", r"C:\voice\server.py"]));
+        assert_eq!(launch["env"]["STONIC_VOICE_TOKEN"], json!("tok"));
+        assert_eq!(launch["env"]["STONIC_VOICE_PARENT_PID"], json!("42"));
+        assert!(launch["env"].get("PYTHONPYCACHEPREFIX").is_none());
+        assert_eq!(launch["shipped"], json!(true));
+    }
+
+    #[test]
+    fn engine_launch_source_run_moves_pycache_and_drops_user_brain_env() {
+        let mut runtime = VoiceRuntime::new();
+        runtime.server = Some(PathBuf::from(r"C:\voice\server.py"));
+        runtime.bytecode = false;
+        let mut base = BTreeMap::new();
+        base.insert("ANTHROPIC_API_KEY".to_string(), "user-key".to_string());
+        base.insert("KEEP_ME".to_string(), "1".to_string());
+        let launch = engine_launch(&runtime, Path::new(r"C:\data"), &base, "tok", 1, Path::new(r"C:\data\log"), 1000);
+        assert_eq!(launch["args"], json!([r"C:\voice\server.py"]));
+        assert_eq!(launch["env"]["KEEP_ME"], json!("1"));
+        assert!(launch["env"].get("ANTHROPIC_API_KEY").is_none());
+        let prefix = launch["env"]["PYTHONPYCACHEPREFIX"].as_str().unwrap();
+        assert!(prefix.starts_with(r"C:\data"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn memory_dir_only_releases_the_service_folder() {
+        let mut manager = VoiceBetaManager::new(Path::new(r"C:\data"));
+        manager.set_file_memory_folder(Some(PathBuf::from(r"C:\Memory")));
+        let actual = Path::new(r"C:\Memory").to_string_lossy().to_string();
+        assert_eq!(manager.memory_dir(r"c:\memory"), format!("{actual}{}", std::path::MAIN_SEPARATOR));
+        assert_eq!(manager.memory_dir(r"C:\Other"), "");
+        assert_eq!(manager.memory_dir(""), "");
     }
 }

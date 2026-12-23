@@ -261,52 +261,9 @@ pub fn describe_runtime(paths: &RuntimePaths) -> Value {
     })
 }
 
-fn apply_spawn_env(cmd: &mut Command, launch: &Launch) {
-    // An inherited launcher variable would make the interpreter think it is
-    // some other venv.
-    cmd.env_remove("__PYVENV_LAUNCHER__");
-    if let Some(env) = launch.env.as_object() {
-        for (key, value) in env {
-            if let Some(value) = value.as_str() {
-                cmd.env(key, value);
-            }
-        }
-    }
-}
-
 /// Put the user's own cursor scheme back (backstop for a killed sidecar).
-/// Returns true when the restore was started (Windows + a Python was found).
-pub fn restore_system_cursors(paths: &RuntimePaths) -> bool {
-    if !cfg!(windows) {
-        return false;
-    }
-    let launch = resolve_launch(paths);
-    let Some(python) = &launch.python else {
-        return false;
-    };
-    let mut cmd = Command::new(python);
-    cmd.arg("-c")
-        .arg("import ctypes; ctypes.windll.user32.SystemParametersInfoW(0x57, 0, None, 0)")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    apply_spawn_env(&mut cmd, &launch);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
-    }
-    match cmd.spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            true
-        }
-        Err(_) => false,
-    }
+pub fn restore_system_cursors(_paths: &RuntimePaths) -> bool {
+    super::computer_manager::restore_system_cursors()
 }
 
 /// Kill the whole process tree, not just the pid we spawned: the venv

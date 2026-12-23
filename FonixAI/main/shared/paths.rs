@@ -4,7 +4,33 @@
 
 #![allow(dead_code)] // consumed by the ported handlers as they land
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// resources/: the repo's in development, next to the exe when bundled
+/// (Tauri's resource layout). STONIC_RESOURCES_DIR overrides both.
+pub fn resources_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("STONIC_RESOURCES_DIR") {
+        return PathBuf::from(dir);
+    }
+    if let Some(bundled) = bundled_resources_dir() {
+        return bundled;
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("resources")
+}
+
+fn bundled_resources_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?.join("resources");
+    dir.is_dir().then_some(dir)
+}
+
+/// True when resources/ came from the install rather than the repo checkout.
+pub fn is_packaged() -> bool {
+    std::env::var_os("STONIC_RESOURCES_DIR").is_some() || bundled_resources_dir().is_some()
+}
 
 pub struct Paths {
     user_data: PathBuf,

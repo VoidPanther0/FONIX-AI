@@ -219,7 +219,8 @@ async def require_token(request: Request, call_next):
 # Asal pehra token hai; origin ki shart sirf ek aur taala hai.
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$",
+    # Tauri's WebView2 page origin is http://tauri.localhost, not localhost.
+    allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost|tauri\.localhost)(:\d+)?$",
     allow_methods=["GET", "POST", "PATCH"],
     allow_headers=["*"],
 )

@@ -22,7 +22,8 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 }
 
 fn today(ms: i64) -> String {
-    let (y, m, d) = civil_from_days(ms.div_euclid(86_400_000));
+    // Local date, same as the machine's calendar (UTC would lag behind Nepal).
+    let (y, m, d, _, _) = crate::services::awareness_manager::local_parts(ms);
     format!("{y:04}-{m:02}-{d:02}")
 }
 

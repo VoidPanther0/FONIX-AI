@@ -42,9 +42,21 @@ impl RoutineHost for AppHost {
                 let _ = self.app.emit("routines:event", json!({ "type": "builtin", "name": name }));
                 Ok(Some(Value::Null))
             }
-            // shortcut: say/prompt/startTask belong to the voice and subagent
-            // managers; wire them when those managers are shared.
-            "say" | "prompt" => Err("voice assistant is not wired in this host".to_string()),
+            // say/prompt go to the voice engine's cue path; the subagent manager
+            // lives in another handler module, so startTask stays unwired.
+            "say" | "prompt" => {
+                let text = args.first().and_then(Value::as_str).unwrap_or("");
+                let result = super::voice_beta_handlers::cue_text(text);
+                if result.get("ok").and_then(Value::as_bool) == Some(true) {
+                    Ok(Some(result))
+                } else {
+                    Err(result
+                        .get("code")
+                        .and_then(Value::as_str)
+                        .unwrap_or("voice_unavailable")
+                        .to_string())
+                }
+            }
             "startTask" => Err("subagent manager is not wired in this host".to_string()),
             _ => Ok(None),
         }

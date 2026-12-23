@@ -2,8 +2,8 @@
 //
 // The overlay's state reducer: computer-manager events become the HUD snapshot,
 // the Python overlay's JSON lines update layout/readiness/stop, and the
-// hide/leave/idle deadlines are tracked. Commands that would go to the Python
-// sidecar are queued in an outbox; spawning it is not ported.
+// hide/leave/idle deadlines are tracked. Commands for the Python HUD are queued
+// in an outbox; main/ipc/computer_handlers.rs owns the process that drains it.
 
 use serde_json::{json, Map, Value};
 
@@ -99,7 +99,6 @@ pub struct ComputerOverlay {
     layout: Option<Value>,
     ready: bool,
     destroyed: bool,
-    warned: bool,
     outbox: Vec<Value>,
     leave_at: Option<u64>,
     linger_at: Option<u64>,
@@ -119,7 +118,6 @@ impl ComputerOverlay {
             layout: None,
             ready: false,
             destroyed: false,
-            warned: false,
             outbox: Vec::new(),
             leave_at: None,
             linger_at: None,
@@ -139,16 +137,17 @@ impl ComputerOverlay {
         self.ready
     }
 
-    /// The Python sidecar cannot be spawned from this port.
+    /// Whether the HUD process should exist right now. The host owns it
+    /// (main/ipc/computer_handlers.rs) and spawns it lazily, so this only
+    /// reports; nothing is started from here.
     pub fn ensure_process(&mut self) -> Result<(), &'static str> {
-        if self.ready {
-            return Ok(());
+        if self.destroyed {
+            return Err("overlay destroyed");
         }
-        if !self.warned {
-            self.warned = true;
-            eprintln!("[Overlay] Python runtime not available - the overlay sidecar is not ported.");
+        match self.state.get("phase").and_then(Value::as_str) {
+            Some("starting") | Some("running") | Some("stopping") => Ok(()),
+            _ => Err("overlay idle"),
         }
-        Err("spawning the overlay sidecar is not ported")
     }
 
     /// Commands for the Python process, in order: `state`, `hide`, `shutdown`.
@@ -406,6 +405,11 @@ impl ComputerOverlay {
             Some("error") => None,
             _ => None,
         }
+    }
+
+    /// The HUD process is gone; the next one has to say `ready` again.
+    pub fn process_exited(&mut self) {
+        self.ready = false;
     }
 
     /// The app is shutting down.

@@ -3,7 +3,7 @@
 // Finds the Python that runs the voice engine (the bundled voice-runtime venv,
 // or Voice Lab's venv in development), the engine script, and reads the
 // installer's bytecode marker. The pyvenv.cfg home repair from python-runtime.js
-// and spawning the engine are not ported.
+// is here too; the engine itself is spawned by voice_beta_manager.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -142,10 +142,20 @@ pub fn venv_launch(venv_root: &Path, python_runtime_root: Option<&Path>) -> Laun
             venv_python: Some(venv_python.clone()),
             problem: None,
         },
-        // shortcut: pyvenv.cfg relocation (python-runtime.js) is not ported, so a
-        // stale home is reported instead of being rewritten or falling back to
-        // launcher mode; port relocateVenvStatus when the venvs must run.
-        Some(_) => none("pyvenv.cfg home points at another Python; relocation is not ported".into()),
+        Some(_) => {
+            // Repair a stale home left by an install built on another machine.
+            if crate::services::python_runtime::relocate_venv(venv_root, "voice-runtime", Some(&home)) {
+                Launch {
+                    python: Some(venv_python.clone()),
+                    env: json!({}),
+                    mode: Some("venv".into()),
+                    venv_python: Some(venv_python.clone()),
+                    problem: None,
+                }
+            } else {
+                none(format!("pyvenv.cfg could not be rewritten to {}", home.display()))
+            }
+        }
         None => none("pyvenv.cfg has no home line".into()),
     }
 }
@@ -319,9 +329,10 @@ pub fn describe_runtime(paths: &RuntimePaths) -> Value {
     if server.is_none() {
         missing.push("server.py: stonic-voice/server.py not found.".into());
     }
-    // The installer's .pyc only fits the venv of this runtime.
-    let bytecode = match (launch.python.as_ref(), launch.venv_python.as_ref(), root.as_deref()) {
-        (Some(_), Some(venv), Some(root)) if is_inside(venv, root) => read_shipped_bytecode(root),
+    // The installer's .pyc only fits the venv of this runtime. In a repo dev
+    // run the source can be newer, so never load the shipped unchecked-hash pyc.
+    let bytecode = match (paths.packaged, launch.python.as_ref(), launch.venv_python.as_ref(), root.as_deref()) {
+        (true, Some(_), Some(venv), Some(root)) if is_inside(venv, root) => read_shipped_bytecode(root),
         _ => None,
     };
     json!({

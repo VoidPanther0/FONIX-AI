@@ -7,6 +7,9 @@
 // stonic-media protocol, startup and auto-update settings).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// Ported service modules are compiled ahead of their IPC wiring; silence
+// dead-code noise until each channel is connected.
+#![allow(dead_code)]
 
 use std::fs;
 use std::io::{Read, Write};
@@ -147,6 +150,12 @@ fn main() {
             // Wake word listener: only when the user turned it on.
             wake_sync(&handle);
             // main.js logs the Neon service status at startup.
+            println!("[Fonix] data dir: {}", data_dir().display());
+            println!("[Fonix] weather: {}", app_main::ipc::weather_handlers::status());
+            println!("[Fonix] computer runtime: {}", app_main::ipc::computer_handlers::status());
+            println!("[Fonix] voice runtime: {}", app_main::ipc::voice_beta_handlers::status());
+            println!("[Fonix] startup registry: {}", launch_at_login().get_state());
+            println!("[Fonix] IPC logging enabled: channel, result and latency per call");
             println!("[Fonix] Neon services: {}", services::neon::index::status());
             Ok(())
         })
@@ -154,18 +163,18 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building FONIX");
 
-    app.run(|app_handle, event| match event {
+    app.run(|_app_handle, event| match event {
         // Windows shutdown / session end and programmatic quits: let go
         // (main.js session-end / powerMonitor shutdown set quitApproved).
         RunEvent::ExitRequested { .. } => QUIT_APPROVED.store(true, Ordering::SeqCst),
         RunEvent::Exit => shutdown_services(),
         #[cfg(target_os = "macos")]
-        RunEvent::Reopen { .. } => show_main_window(app_handle),
+        RunEvent::Reopen { .. } => show_main_window(_app_handle),
         // main.js `open-url`: macOS delivers fonix:// links as an event.
         #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         RunEvent::Opened { urls } => {
             for url in urls {
-                app_main::ipc::app_handlers::handle_deep_link(url.as_str(), Some(app_handle.clone()));
+                app_main::ipc::app_handlers::handle_deep_link(url.as_str(), Some(_app_handle.clone()));
             }
         }
         _ => {}
@@ -177,7 +186,18 @@ fn main() {
 /// thread and a second IPC (e.g. system-cancel-command) can still arrive.
 #[tauri::command(async)]
 fn ipc(window: WebviewWindow, channel: String, args: Vec<Value>) -> Value {
-    dispatch(&window, &channel, &args)
+    let started = std::time::Instant::now();
+    let result = dispatch(&window, &channel, &args);
+    let ms = started.elapsed().as_millis();
+    let error = result
+        .get("error")
+        .and_then(Value::as_str)
+        .or_else(|| result.get("__ipc_error").and_then(Value::as_str));
+    match error {
+        Some(err) => println!("[Fonix][ipc] {channel} ERROR ({ms}ms): {err}"),
+        None => println!("[Fonix][ipc] {channel} ok ({ms}ms)"),
+    }
+    result
 }
 
 fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
@@ -240,8 +260,14 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
         // ── updater / startup ───────────────────────────────────────────────
         // The staged-updater controller is not ported; these are the same
         // fallback envelopes main.js registers when it cannot start.
-        "check-for-updates" => json!({ "status": "not-available" }),
-        "install-update" => json!({ "success": false, "error": "UPDATER_UNAVAILABLE" }),
+        "check-for-updates" => {
+            let mut result = services::staged_updater::check_for_updates();
+            if result.get("status").is_none() {
+                result["status"] = json!("not-available");
+            }
+            result
+        }
+        "install-update" => services::staged_updater::install_update(),
         "download-update" => download_update(),
         "get-auto-update-enabled" => json!(auto_update_enabled()),
         "save-auto-update-enabled" => {
@@ -279,10 +305,13 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
         "read-bootstrap-files" => read_bootstrap_files(),
         "write-bootstrap-file" => write_bootstrap_file(args),
         "found-us:config" => Value::Null,
-        "found-us:save" => {
-            kv_write("found-us", args.first().cloned().unwrap_or(Value::Null));
-            json!({ "success": true })
-        }
+        "found-us:save" => match services::found_us_answer::clean_found_answer(args.first()) {
+            Some(answer) => {
+                kv_write("found-us", answer.clone());
+                json!({ "success": true, "answer": answer })
+            }
+            None => json!({ "success": false, "error": "invalid_answer" }),
+        },
         "plan-menu" => json!({ "success": false, "error": "Could not check your plan." }),
         "support-contact" => json!({ "success": true }),
         "polar-checkout" | "subscription-portal" => {
@@ -296,7 +325,18 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
         "payment-claim-status" | "payment-claim-submit" => {
             json!({ "success": false, "error": "Not signed in." })
         }
-        "report-character" => json!({ "success": false }),
+        "report-character" => {
+            let arg = args.first().cloned().unwrap_or(Value::Null);
+            let character = arg
+                .get("character")
+                .and_then(Value::as_str)
+                .or_else(|| arg.as_str())
+                .unwrap_or("");
+            let picked = arg.get("picked").and_then(Value::as_bool).unwrap_or(false);
+            let mut reporter = character_reporter().lock().unwrap_or_else(|e| e.into_inner());
+            let accepted = reporter.report(character, picked);
+            json!({ "success": accepted, "state": reporter.state() })
+        }
         "get-voice-assistant-mode" => json!(kv_read("get-voice-assistant-mode")
             .and_then(|v| v.as_str().map(str::to_string))
             .unwrap_or_else(|| "unified".to_string())),
@@ -332,9 +372,26 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
             kv_write("get-prefer-direct-gemini", json!(args.first().and_then(Value::as_bool).unwrap_or(false)));
             json!(true)
         }
-        "load-user-profile" => kv_read("load-user-profile")
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({})),
+        "load-user-profile" => {
+            // Template defaults for a new install; saved non-empty fields win.
+            let mut profile = json!({
+                "name": "Fonix AI",
+                "location": "Kathmandu, Nepal",
+                "profession": "AI Companion",
+                "bio": "",
+            });
+            if let Some(saved) = kv_read("load-user-profile").filter(Value::is_object) {
+                if let (Some(map), Some(saved_map)) = (profile.as_object_mut(), saved.as_object()) {
+                    for (key, value) in saved_map {
+                        let empty = value.is_null() || value.as_str() == Some("");
+                        if !empty {
+                            map.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+            }
+            profile
+        }
         "save-user-profile" => {
             kv_write("load-user-profile", args.first().cloned().unwrap_or(json!({})));
             json!(true)
@@ -369,7 +426,11 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
         "ptt:set-prefs" => {
             let patch = args.first().cloned().unwrap_or(json!({}));
             let reply = ptt_lock().set_prefs(&patch);
-            let _ = window.emit("ptt:state", ptt_lock().state());
+            let state = ptt_lock().state();
+            let _ = window.emit("ptt:state", state.clone());
+            app_main::ipc::voice_beta_handlers::apply_listen_mode(
+                state.get("mode").and_then(Value::as_str).map(str::to_string),
+            );
             reply
         }
         "ptt:recording" => {
@@ -386,10 +447,19 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
             if patch.is_object() {
-                if let Some(enabled) = patch.get("enabled").and_then(Value::as_bool) {
-                    prefs["enabled"] = json!(enabled);
+                for key in ["enabled", "wallpaper"] {
+                    if let Some(value) = patch.get(key).and_then(Value::as_bool) {
+                        prefs[key] = json!(value);
+                    }
                 }
-                prefs["wallpaper"] = json!(false);
+                for key in ["size", "show"] {
+                    if let Some(value) = patch.get(key).and_then(Value::as_str) {
+                        prefs[key] = json!(value);
+                    }
+                }
+                if let Some(value) = patch.get("hideInCalls").and_then(Value::as_bool) {
+                    prefs["hideInCalls"] = json!(value);
+                }
                 kv_write("presence-prefs", prefs);
             }
             presence_state()
@@ -398,7 +468,16 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
         // one-way UI hooks, so acknowledge them like the Electron listeners did.
         "presence:command" | "presence:snapshot" | "presence:frame"
         | "presence:host-ready" | "presence:host-config" | "presence:go-desktop"
-        | "presence:open-main" | "presence:overlay-ready" | "presence:hit" => json!({ "ok": true }),
+        | "presence:open-main" | "presence:overlay-ready" | "presence:hit"
+        | "presence:wallpaper-ready" => json!({ "ok": true }),
+
+        // Visual Hub full-page capture (service reports capture_unavailable).
+        "visual-hub-capture" | "visual-hub-capture-page" => {
+            match services::visual_page_capture::capture_visual_page(args.first().unwrap_or(&Value::Null)) {
+                Ok(v) => json!({ "ok": true, "result": v }),
+                Err(e) => json!({ "ok": false, "error": e }),
+            }
+        }
         "gesture:get-state" => gesture_state(),
         "gesture:hud-init" => Value::Null,
         "gesture:hud" => json!({ "ok": true }),
@@ -406,7 +485,7 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
         "gesture:set-prefs" => {
             let patch = args.first().cloned().unwrap_or(json!({}));
             if let Some(reach) = patch.get("reach").and_then(Value::as_str) {
-                if matches!(reach, "near" | "medium" | "far") {
+                if matches!(reach, "small" | "medium" | "large") {
                     kv_write("gesture-reach", json!(reach));
                 }
             }
@@ -509,6 +588,9 @@ fn dispatch(window: &WebviewWindow, channel: &str, args: &[Value]) -> Value {
 
         // ── voice beta (services/voice_beta_manager.rs; emits voice-beta:* events) ──
         other if other.starts_with("voice-beta:") => {
+            // The engine must know about push-to-talk before it starts listening.
+            let mode = ptt_lock().state().get("mode").and_then(Value::as_str).map(str::to_string);
+            app_main::ipc::voice_beta_handlers::apply_listen_mode(mode);
             app_main::ipc::voice_beta_handlers::handle(other, args, window.app_handle())
                 .unwrap_or(Value::Null)
         }
@@ -594,14 +676,20 @@ fn write_bootstrap_file(args: &[Value]) -> Value {
 fn presence_state() -> Value {
     let prefs = kv_read("presence-prefs").unwrap_or_else(|| json!({}));
     let enabled = prefs.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    let size = prefs.get("size").and_then(Value::as_str).unwrap_or("m");
+    let wallpaper = prefs.get("wallpaper").and_then(Value::as_bool).unwrap_or(false);
+    let show = prefs.get("show").and_then(Value::as_str).unwrap_or("always");
+    let hide_in_calls = prefs.get("hideInCalls").and_then(Value::as_bool).unwrap_or(true);
     json!({
         "prefs": {
             "enabled": enabled,
-            "size": "m",
-            "wallpaper": false,
-            "show": "always",
-            "hideInCalls": true,
+            "size": size,
+            "wallpaper": wallpaper,
+            "show": show,
+            "hideInCalls": hide_in_calls,
         },
+        // shortcut: no Tauri overlay/wallpaper window is created yet; prefs are
+        // saved honestly and the host reports the window as unavailable.
         "supported": { "overlay": false, "wallpaper": false },
         "overlay": false,
         "wallpaper": { "status": "unsupported", "error": null },
@@ -684,7 +772,17 @@ fn hotkey_loop(app: AppHandle, code: &str, mods: &Value, stop: std::sync::mpsc::
         return;
     };
     let modifiers = services::push_to_talk_keys::mods_bits(mods);
-    let registered = unsafe { RegisterHotKey(0, 1, modifiers, key.vk) } != 0;
+    // The previous listener unregisters a moment after it is told to stop (and
+    // it may be waiting on the push-to-talk lock this call holds), so retry
+    // instead of reporting "taken" on the first refusal.
+    let mut registered = false;
+    for _ in 0..40 {
+        if unsafe { RegisterHotKey(0, 1, modifiers, key.vk) } != 0 {
+            registered = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     {
         let mut ptt = ptt_lock();
         if registered {
@@ -740,6 +838,8 @@ fn hotkey_loop(_app: AppHandle, _code: &str, _mods: &Value, _stop: std::sync::mp
 pub struct WakeWordHost {
     pub service: services::wake_word::WakeWordService,
     child: Option<std::process::Child>,
+    restarts: u32,
+    generation: u64,
 }
 
 static WAKE: OnceLock<Mutex<WakeWordHost>> = OnceLock::new();
@@ -749,14 +849,95 @@ fn wake_lock() -> std::sync::MutexGuard<'static, WakeWordHost> {
         Mutex::new(WakeWordHost {
             service: services::wake_word::WakeWordService::new(&data_dir()),
             child: None,
+            restarts: 0,
+            generation: 0,
         })
     })
     .lock()
     .unwrap_or_else(|e| e.into_inner())
 }
 
+/// Tie the listener's life to the app: a job object with KILL_ON_JOB_CLOSE
+/// kills it when this process dies, even on a crash or Task Manager kill.
+#[cfg(windows)]
+fn keep_with_parent(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicLimits {
+        per_process_user_time: i64,
+        per_job_user_time: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operations: u64,
+        write_operations: u64,
+        other_operations: u64,
+        read_transfer: u64,
+        write_transfer: u64,
+        other_transfer: u64,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct ExtendedLimits {
+        basic: BasicLimits,
+        io: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory: usize,
+        peak_job_memory: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attributes: *mut std::ffi::c_void, name: *const u16) -> isize;
+        fn SetInformationJobObject(job: isize, class: u32, info: *const std::ffi::c_void, length: u32) -> i32;
+        fn AssignProcessToJobObject(job: isize, process: isize) -> i32;
+    }
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+
+    // Held open for the life of the app: closing the handle kills the child.
+    static JOB: OnceLock<isize> = OnceLock::new();
+    let job = *JOB.get_or_init(|| unsafe {
+        let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+        if job == 0 {
+            return 0;
+        }
+        let mut info = ExtendedLimits::default();
+        info.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = SetInformationJobObject(
+            job,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            &info as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<ExtendedLimits>() as u32,
+        );
+        if ok == 0 { 0 } else { job }
+    });
+    if job != 0 {
+        unsafe { AssignProcessToJobObject(job, child.as_raw_handle() as isize) };
+    }
+}
+
+#[cfg(not(windows))]
+fn keep_with_parent(_child: &std::process::Child) {}
+
 fn emit_wake_status(app: &AppHandle) {
     let mut host = wake_lock();
+    // The listener can die on its own (mic gone, crash): reap it so the status
+    // does not keep saying "running".
+    if host.child.as_mut().and_then(|child| child.try_wait().ok().flatten()).is_some() {
+        host.child = None;
+    }
     let mut status = host.service.status();
     status["running"] = json!(host.child.is_some());
     drop(host);
@@ -778,18 +959,19 @@ fn wake_sync(app: &AppHandle) {
         return;
     }
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap_or(Path::new("."));
+    let resources = app_main::shared::paths::resources_dir();
+    let python_runtime = resources.join("python-runtime");
     let paths = services::voice_runtime::RuntimePaths {
-        resources_dir: None,
+        resources_dir: Some(&resources),
         repo_root,
-        python_runtime_root: None,
+        python_runtime_root: Some(&python_runtime),
         packaged: false,
     };
     let launch = services::voice_runtime::resolve_launch(&paths);
-    // shortcut: the bundled venv's pyvenv.cfg relocation is not ported, so the
-    // self-contained embedded Python (which ships the voice deps) is the
-    // fallback; upgrade when relocation is wired.
-    let embedded = repo_root.join("resources").join("python-embedded").join("python.exe");
-    let python = launch.python.clone().or_else(|| embedded.exists().then_some(embedded));
+    // Wake word needs speech_recognition + pyaudio, which only the embedded
+    // interpreter ships; the voice engine's venv does not have them.
+    let embedded = resources.join("python-embedded").join("python.exe");
+    let python = embedded.exists().then_some(embedded).or_else(|| launch.python.clone());
     let Some(python) = python else {
         // Shortcut: no restart backoff; the status shows why it is not running.
         host.service.set_status_error("Python runtime not found for wake word");
@@ -809,6 +991,7 @@ fn wake_sync(app: &AppHandle) {
     }
     cmd.env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUTF8", "1")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
@@ -825,7 +1008,10 @@ fn wake_sync(app: &AppHandle) {
         return;
     };
     let stdout = child.stdout.take();
+    keep_with_parent(&child);
     host.service.set_status_error("");
+    host.generation += 1;
+    let generation = host.generation;
     host.child = Some(child);
     drop(host);
     let reader_app = app.clone();
@@ -833,7 +1019,15 @@ fn wake_sync(app: &AppHandle) {
         std::thread::spawn(move || {
             use std::io::BufRead;
             for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
-                let event = wake_lock().service.handle_line(&line);
+                let event = {
+                    let mut host = wake_lock();
+                    let event = host.service.handle_line(&line);
+                    // A talking listener is healthy: the restart backoff resets.
+                    if event.is_some() {
+                        host.restarts = 0;
+                    }
+                    event
+                };
                 if let Some(event) = event {
                     match event {
                         services::wake_word::WakeEvent::Detected { text, command, at } => {
@@ -845,9 +1039,42 @@ fn wake_sync(app: &AppHandle) {
                     }
                 }
             }
+            // The listener died (crash, microphone lost): bring it back while
+            // the user keeps it enabled.
+            schedule_wake_restart(&reader_app, generation);
         });
     }
     emit_wake_status(app);
+}
+
+/// Restart backoff for the wake listener: growing delay, capped, only while the
+/// user keeps it enabled and the app is not quitting.
+fn schedule_wake_restart(app: &AppHandle, generation: u64) {
+    if QUIT_APPROVED.load(Ordering::SeqCst) {
+        return;
+    }
+    let attempt = {
+        let mut host = wake_lock();
+        if host.generation != generation || !host.service.get_enabled() {
+            return;
+        }
+        host.child = None;
+        host.restarts = host.restarts.saturating_add(1);
+        host.restarts
+    };
+    let delay = (services::wake_word::RESTART_DELAY_MS
+        * 2u64.pow(attempt.saturating_sub(1).min(5)))
+    .min(services::wake_word::MAX_RESTART_DELAY_MS);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        if QUIT_APPROVED.load(Ordering::SeqCst) {
+            return;
+        }
+        if wake_lock().service.get_enabled() {
+            wake_sync(&app);
+        }
+    });
 }
 
 // ── paths ────────────────────────────────────────────────────────────────────
@@ -2028,8 +2255,13 @@ fn web_search_channel(args: &[Value]) -> Value {
 // ── main.js lifecycle pieces ────────────────────────────────────────────────
 
 static CHAT_STORE: OnceLock<std::sync::Arc<services::chat_store::ChatStore>> = OnceLock::new();
+static CHARACTER_REPORTER: OnceLock<Mutex<services::character_report::CharacterReporter>> = OnceLock::new();
 static QUIET_USED: AtomicBool = AtomicBool::new(false);
 static QUIT_APPROVED: AtomicBool = AtomicBool::new(false);
+
+fn character_reporter() -> &'static Mutex<services::character_report::CharacterReporter> {
+    CHARACTER_REPORTER.get_or_init(|| Mutex::new(services::character_report::CharacterReporter::new()))
+}
 
 fn chat_store() -> &'static std::sync::Arc<services::chat_store::ChatStore> {
     CHAT_STORE.get_or_init(|| services::chat_store::ChatStore::new(data_dir().join("chats.json")))
@@ -2107,6 +2339,19 @@ fn shutdown_services() {
     if let Some(store) = CHAT_STORE.get() {
         store.flush_sync();
     }
+    if let Some(wake) = WAKE.get() {
+        let mut wake = wake.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut child) = wake.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    if let Some(slot) = PTT_HOTKEY_STOP.get() {
+        if let Some(tx) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = tx.send(());
+        }
+    }
+    app_main::ipc::voice_beta_handlers::shutdown();
     services::remote_control::stop_remote_control();
     app_main::ipc::computer_handlers::shutdown();
     services::neon::index::shutdown();

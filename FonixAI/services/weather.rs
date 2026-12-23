@@ -238,8 +238,8 @@ pub enum FetchError {
     Network(String),
 }
 
-pub type FetchFn = Box<dyn Fn(&str, &[(&str, &str)]) -> Result<FetchResponse, FetchError>>;
-pub type ClockFn = Box<dyn Fn() -> u64>;
+pub type FetchFn = Box<dyn Fn(&str, &[(&str, &str)]) -> Result<FetchResponse, FetchError> + Send + Sync>;
+pub type ClockFn = Box<dyn Fn() -> u64 + Send + Sync>;
 
 #[derive(Debug, Clone, Default)]
 struct CacheEntry {
