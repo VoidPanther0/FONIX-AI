@@ -1,0 +1,34 @@
+name: Voice engine
+
+# Builds and tests the standalone Rust voice engine in resources/stonic-voice
+# (its own Cargo workspace: lib stonic_voice + bin fonix-voice-engine).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "resources/stonic-voice/**"
+      - ".github/workflows/voice-engine.yml"
+  pull_request:
+    paths:
+      - "resources/stonic-voice/**"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: resources/stonic-voice
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: resources/stonic-voice
+      - name: Build
+        run: cargo build --all-targets
+      - name: Test
+        run: cargo test

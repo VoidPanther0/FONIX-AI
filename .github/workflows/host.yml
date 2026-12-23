@@ -1,0 +1,34 @@
+name: Host
+
+# Builds the Tauri host (src-tauri -> FonixAI/main.rs) on a Windows runner.
+# Tests are compiled (--all-targets) but not run: several touch the real desktop.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "FonixAI/**"
+      - "src-tauri/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/host.yml"
+  pull_request:
+    paths:
+      - "FonixAI/**"
+      - "src-tauri/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # resources/ holds LFS binaries (claude.exe); the build never reads them.
+          lfs: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build host
+        run: cargo build --workspace --all-targets
