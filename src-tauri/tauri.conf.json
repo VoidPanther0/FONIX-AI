@@ -28,9 +28,24 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
+    "targets": ["nsis"],
     "icon": [
       "icons/icon.ico"
-    ]
+    ],
+    "resources": {
+      "../resources/computer-runtime/": "resources/computer-runtime/",
+      "../resources/voice-runtime/": "resources/voice-runtime/",
+      "../resources/python-runtime/": "resources/python-runtime/",
+      "../resources/python-embedded/": "resources/python-embedded/",
+      "../resources/stonic-computer/": "resources/stonic-computer/",
+      "../resources/stonic-voice/": "resources/stonic-voice/",
+      "../resources/public/": "resources/public/",
+      "../resources/wake_word_bg.py": "resources/wake_word_bg.py",
+      "../resources/app-update.yml": "resources/app-update.yml",
+      "../resources/elevate.exe": "resources/elevate.exe",
+      "../resources/swap-helper.exe": "resources/swap-helper.exe",
+      "../resources/stonic-gen3.marker": "resources/stonic-gen3.marker"
+    }
   }
 }

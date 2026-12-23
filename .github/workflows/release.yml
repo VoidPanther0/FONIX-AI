@@ -1,0 +1,55 @@
+name: Release
+
+# Builds the Windows installer (NSIS) and attaches it to a GitHub release.
+# The OpenRouter key comes from the repository secret OPENROUTER_API_KEY and is
+# never written to a file or printed: the app reads it at runtime from Settings.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # resources/claude.exe is an LFS object the app ships.
+          lfs: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Check the OpenRouter secret (value never printed)
+        shell: pwsh
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:OPENROUTER_API_KEY)) {
+            Write-Host "::warning::OPENROUTER_API_KEY secret is not set. The app reads it from Settings at runtime; the build does not need it."
+          } else {
+            Write-Host "OPENROUTER_API_KEY is configured for this run (value hidden). It is never baked into the installer."
+          }
+
+      - name: Build app and installer
+        working-directory: src-tauri
+        run: cargo tauri build --bundles nsis
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: fonix-windows-installer
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+
+      - name: Attach the installer to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: target/release/bundle/nsis/*.exe
