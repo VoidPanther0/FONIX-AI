@@ -10,6 +10,15 @@ Native Rust desktop onboarding screen: egui/eframe UI, rodio audio, sysinfo.
 - Do not delete or move `target/`, do not run `cargo clean`. That forces a slow full rebuild.
 - When a build log is pasted, fix only the listed errors with the smallest diff.
 
+## Secrets: nothing leaked, ever
+
+- Never write an API key, token, password or device key into a file, workflow, commit, log or chat message. Use environment variables, the OS key store, or GitHub Actions secrets (`${{ secrets.NAME }}`).
+- The app reads provider keys at runtime from Settings / the user-data store; a build must never bake a key into the binary or installer.
+- `.github/workflows/*` may only reference secrets, never values. Never echo a secret, not even partially.
+- Vendored third-party packages under `resources/` can ship public default keys (for example speech_recognition's Google demo key). Do not "fix" that by pasting more keys; report it and let the owner decide.
+- A GitHub secret-scanning alert is real until proven otherwise: rotate the key, revoke it at the provider, check the logs, then close the alert. Never close an alert just to make it disappear.
+- Check `git diff --cached` for secrets before committing. If a secret was ever committed, rotate it - rewriting history alone is not enough.
+
 ## Token discipline
 
 - Do not re-read files already shown in the conversation.
